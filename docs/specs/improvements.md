@@ -44,28 +44,60 @@ refresh hook: scrolled up + new message shows the notice and sends no mark-read;
   editor/confirm/draft rules as replying. Contextual key bar and `?` help updated and still fit 80 columns.
 Tests for CLI and PTY flows (edit own, refuse others, quote content) against the mock.
 
-## F. Attachments: list, download with the API key, open locally
-- API posts and conversation messages carry `attachments`: `[{fileId, url, contentType, byteSize, filename, ...}]`.
-  Show them in reading output: TUI under each post/message inside its box, e.g. `Adjunto: foto.jpg (120 KB)` (and
-  a marker on the selected message); CLI `sermo thread` / `sermo chat` list an attachments line per post/message
-  when present. Never download during normal reading.
-- CLI `sermo attachment <fileId> [--out PATH]`: authenticated `GET /api/v1/files/{fileId}` (Bearer key; the file
-  may be private, e.g. in a DM) and save it: to PATH if given, else `~/Descargas/sermo-<fileId>-<name>` (or
-  `~/Downloads` if it exists; create the directory), using a safe basename from the attachment metadata (filename
-  from the message when known, else ask `/api/v1/files/{fileId}/metadata`; strip path separators and control
-  chars, fall back to `adjunto-<fileId>`), mode 0644, atomic temp+rename, never overwrite an existing different
-  file silently (add -1, -2...), print the saved path. Refuse files over the HTTP response cap with a clear
-  Spanish message (check byteSize first when known).
-- CLI `sermo open-attachment <fileId>`: downloads to a private temp/cache dir like the above and opens the LOCAL
-  file with the system opener: `xdg-open` (Linux/BSD), `open` (macOS), via fork/exec without a shell; if no opener
-  works, print the saved path with a note. Never pass the API key to the browser/opener or put it in a URL.
-- TUI: key `o` on a selected post/message with attachments downloads and opens them (all of them, sequentially;
-  show `Descargando adjunto…`, then `Abierto: <path>` or the error). With no attachments: `Este mensaje no tiene adjuntos`.
-  Contextual key bar/help updated (still fits 80 cols; show `o adjunto` only where relevant or always on reading screens).
-- No inline images; browser/opener sees a local file and needs no authentication.
-Tests: mock binary endpoint (`/api/v1/files/{id}`) with attachment metadata in posts/messages, CLI download,
-safe filename (attempt `../evil`, control chars), collision naming, too-large refusal, missing key 401,
-fake `xdg-open` in PATH for the PTY/CLI open test; guest/403 message.
+## F. Attachments: list, download, open
+Posts and conversation messages carry `attachments` (up to 30), and `GET /api/v1/files/{id}/metadata` answers the same
+facts for one file (`id` instead of `fileId`):
+
+    {"fileId": 191937, "url": "/api/v1/files/191937", "contentType": "image/jpeg", "byteSize": 188393,
+     "width": 1344, "height": 756, "filename": "2161B5F7.jpeg", "thumbnailUrl": "/api/v1/files/191938", "widths": [...]}
+
+`filename` may be null. `url` may be absolute, on another host: it is never used. The bytes always come from
+`GET <base_url>/api/v1/files/{id}` with the same credential as any other request (none as a guest). It answers 200 with
+`Content-Length` and the raw bytes, or a JSON error (401, 403, 404). An attachment in a private message is a 404 to
+everybody else.
+
+### Reading
+- CLI `thread` and `chat`: under each text, one line per attachment: `Adjunto 191937: foto.jpg (184 KB)`.
+- TUI: inside the box, after the text: `Adjunto: foto.jpg (184 KB)`.
+- Names go through the same cleaning as any other server text. Null name: `adjunto-<id>`. Sizes in B, KB or MB (1024),
+  whole numbers.
+- Nothing is downloaded while reading.
+
+### Downloading
+- The body goes straight to the file as it arrives, never whole into memory: the 8 MB response limit does not apply to
+  it and the client stays small. Exactly `Content-Length` bytes or it is an error. An answer that is not 200 is read
+  as usual (with its limit) and gives the usual message.
+- The timeout of a download counts from the last byte received, not from the start (20 s without data is an error).
+- Written to a new temporary file (`O_EXCL`, 0600) in the target directory, then put in place without replacing
+  anything; removed on any failure, including a full disk.
+- File names from the server: basename only, no `/`, `\`, control characters or leading dots, at most 120 bytes cut at
+  a whole UTF-8 character and keeping the extension; empty becomes `adjunto-<id>`.
+
+### `sermo attachment <fileId> [--out PATH]`
+- Saves as PATH (an existing PATH is an error: `Ya existe: <path>`), or in the current directory with the clean name,
+  adding `-1`, `-2`... before the extension while the name is taken. Prints the path of the file.
+
+### `sermo open-attachment <fileId>` and TUI `o`
+- Only these types are opened, each with its own fixed extension: image/jpeg, png, gif, webp; video/mp4, webm,
+  quicktime; audio/mpeg, mp4, ogg, wav; application/pdf; text/plain. The file is `<cache>/sermo/<id>.<ext>`, where
+  `<cache>` is `$XDG_CACHE_HOME` or `~/.cache`; directory 0700, file 0600. The extension comes from this table, never
+  from the server's name. One already there with the right size is not downloaded again. Files there older than a day
+  are deleted on the next open (only names of the form `<digits>.<ext>`).
+- Any other type, or no graphical session (`DISPLAY` and `WAYLAND_DISPLAY` both empty, except on macOS), is saved like
+  `sermo attachment` and not opened: `Guardado en <path>`; in the TUI the directory is the home directory.
+- The opener is `xdg-open` (`open` on macOS): fork and exec without a shell, detached, with its standard streams on
+  /dev/null, no zombie left. It gets the absolute path only. If it cannot be run: `No se pudo abrir; guardado en <path>`.
+- TUI `o` on the selected post or message: `Descargando foto.jpg (184 KB)...`, then `Abierto: foto.jpg`. With several,
+  each press opens the next one: `Abierto 1 de 3: foto.jpg. Pulsa o para el siguiente`; after the last it starts again,
+  and moving to another message starts from the first. None: `Este mensaje no tiene adjuntos`.
+- `o` in the help, and in the key bar only when the selected message has attachments; the screen still fits 80x24.
+
+### Tests
+Mock with the shapes above and files served with `Content-Length`. Reading lines (CLI and TUI); download byte by byte
+equal, binary with NULs; larger than 8 MB works; names `../evil`, `a/b`, control characters, null, very long; taken
+names; `--out` on an existing file; short body (connection cut) leaves no file behind; 401, 403 and 404; the credential
+goes only to `base_url` when `url` is on another host; open with a fake `xdg-open` in PATH that records its arguments;
+type outside the table is not opened; no graphical session; second open does not download; `o` with none, one and two.
 
 ## Checks
 `make`, `make lint`, `make test`, `make test-live` green; tmux captures at 80x24 of a post with attachment, chat
