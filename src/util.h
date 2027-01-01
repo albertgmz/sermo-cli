@@ -23,7 +23,9 @@ char *xstrdup(const char *s);
 char *trim(char *s);
 /* Percent-encodes everything but RFC 3986 unreserved characters. */
 char *urlencode(const char *s);
-/* Copy of s on one line: control characters become spaces (NULL gives ""). */
+/* Length of the valid UTF-8 sequence at the start of the NUL-terminated s, or 0 if it is invalid. */
+size_t utf8_valid(const char *s);
+/* Copy of s on one line: control characters become spaces, invalid bytes '?' (NULL gives ""). */
 char *str_oneline(const char *s);
 /* Decodes the first character of s (left > 0 bytes); *wc is -1 for an invalid byte. Returns its length. */
 size_t utf8_next(const char *s, size_t left, long *wc);

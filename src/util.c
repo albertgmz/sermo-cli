@@ -104,20 +104,62 @@ char *urlencode(const char *s)
     return out.data;
 }
 
+/* Sequence length announced by a lead byte, 0 if it cannot start one. */
+static size_t lead_length(unsigned char c)
+{
+    if (c < 0x80)
+        return 1;
+    if (c < 0xC2 || c > 0xF4)
+        return 0;
+    return c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+}
+
+/* The second byte has a narrower range after some leads: no overlongs, surrogates or > U+10FFFF. */
+static int valid_second(unsigned char lead, unsigned char c)
+{
+    unsigned char low = lead == 0xE0 ? 0xA0 : lead == 0xF0 ? 0x90 : 0x80;
+    unsigned char high = lead == 0xED ? 0x9F : lead == 0xF4 ? 0x8F : 0xBF;
+    return c >= low && c <= high;
+}
+
+size_t utf8_valid(const char *s)
+{
+    const unsigned char *u = (const unsigned char *)s;
+    size_t n = lead_length(u[0]);
+    if (n > 1 && !valid_second(u[0], u[1]))
+        return 0;
+    for (size_t i = 2; i < n; i++)
+        if ((u[i] & 0xC0) != 0x80)
+            return 0;
+    return n;
+}
+
+/* Writes the clean form of the character at r to w; returns the bytes consumed. */
+static size_t clean_char(const char *r, char **w)
+{
+    unsigned char c = (unsigned char)*r;
+    size_t n = utf8_valid(r);
+    if (!n) {
+        *(*w)++ = '?';
+        return 1;
+    }
+    /* U+0080..U+009F (terminal controls) is C2 80..9F in UTF-8. */
+    if (c < 0x20 || c == 0x7F || (c == 0xC2 && (unsigned char)r[1] <= 0x9F)) {
+        *(*w)++ = ' ';
+        return n;
+    }
+    memmove(*w, r, n);
+    *w += n;
+    return n;
+}
+
 char *str_oneline(const char *s)
 {
     char *out = xstrdup(s ? s : "");
-    size_t w = 0;
-    for (const unsigned char *r = (const unsigned char *)out; *r; r++) {
-        /* U+0080..U+009F (terminal controls) is C2 80..9F in UTF-8. */
-        if (r[0] == 0xC2 && r[1] >= 0x80 && r[1] <= 0x9F) {
-            out[w++] = ' ';
-            r++;
-        } else {
-            out[w++] = (*r < 0x20 || *r == 0x7F) ? ' ' : (char)*r;
-        }
-    }
-    out[w] = '\0';
+    char *w = out;
+    for (const char *r = out; *r;)
+        r += clean_char(r, &w);
+    *w = '\0';
     return out;
 }
 
@@ -153,6 +195,9 @@ void format_date(const char *iso, char out[17])
     out[0] = '\0';
     if (!iso || strlen(iso) < 16 || iso[4] != '-' || iso[10] != 'T')
         return;
+    for (int i = 0; i < 16; i++)
+        if (iso[i] < ' ' || iso[i] > '~')
+            return;
     memcpy(out, iso, 16);
     out[10] = ' ';
     out[16] = '\0';

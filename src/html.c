@@ -178,14 +178,16 @@ static size_t render_entity(Render *r, const char *s)
     return used;
 }
 
-/* Copies one non-ASCII character, dropping the C1 controls (C2 80..9F). */
+/* Copies one non-ASCII character, dropping the C1 controls (C2 80..9F); an invalid byte becomes '?'. */
 static size_t render_multibyte(Render *r, const char *s)
 {
     if ((unsigned char)s[0] == 0xC2 && (unsigned char)s[1] >= 0x80 && (unsigned char)s[1] <= 0x9F)
         return 2;
-    size_t n = 1;
-    while (((unsigned char)s[n] & 0xC0) == 0x80)
-        n++;
+    size_t n = utf8_valid(s);
+    if (!n) {
+        emit(r, "?", 1);
+        return 1;
+    }
     emit(r, s, n);
     return n;
 }

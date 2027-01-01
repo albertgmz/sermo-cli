@@ -346,6 +346,66 @@ static void test_api(void)
     api_free(api);
 }
 
+static void test_invalid_utf8(void)
+{
+    static const struct {
+        const char *in;
+        const char *want;
+    } cases[] = {
+        {"a\x9b" "31mb", "a?31mb"},                    /* lone C1 byte */
+        {"a\xc0\x9b" "b", "a??b"},                     /* overlong */
+        {"a\xe0\x82\x9b" "b", "a???b"},                /* overlong */
+        {"a\xe2\x82", "a??"},                          /* truncated */
+        {"\xc3" "b", "?b"},                            /* missing continuation */
+        {"a\xed\xa0\x80" "b", "a???b"},                /* surrogate */
+        {"a\xf4\x90\x80\x80" "b", "a????b"},           /* above U+10FFFF */
+        {"\xc3\xb1 \xe2\x82\xac \xf0\x9f\x98\x80", "\xc3\xb1 \xe2\x82\xac \xf0\x9f\x98\x80"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char *line = str_oneline(cases[i].in);
+        char *text = html_to_text(cases[i].in);
+        check_str(line, cases[i].want, 3000 + (int)i);
+        check_str(text, cases[i].want, 3100 + (int)i);
+        free(line);
+        free(text);
+    }
+    char *text = html_to_text("<a href=\"/\x9b\">\xc0\x9b</a>&#xD800;&#x110000;");
+    CHECK_STR(text, "?? (/?)\xef\xbf\xbd\xef\xbf\xbd");
+    free(text);
+    char date[17];
+    format_date("2026-01-02T03:\x9b" "4", date);
+    CHECK_STR(date, "");
+    format_date("2026-01-02T03:\x1b" "4", date);
+    CHECK_STR(date, "");
+}
+
+static void test_connect_share(void)
+{
+    CHECK(http_connect_share(20000, 1) == 20000);
+    CHECK(http_connect_share(20000, 4) == 5000);
+    CHECK(http_connect_share(6000, 10) == 2000);
+    CHECK(http_connect_share(500, 3) == 500);
+    CHECK(http_connect_share(-5, 2) <= 0);
+}
+
+static void test_http_targets(void)
+{
+    static const char *const bad[] = {"/test/a b", "/test/json\r\nX-Injected: 1"};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        HttpResponse r = {0};
+        check(get(bad[i], "good-key", &r) < 0, bad[i], __LINE__);
+    }
+    /* A base_url without a scheme must never be glued to the default host. */
+    Config c = {.api_key = "good-key", .base_url = "key.invalid"};
+    Api *api = api_new(&c);
+    char *body = NULL;
+    CHECK(api_call(api, "GET", "/api/v1/me", NULL, &body) < 0);
+    CHECK(strstr(http_last_error(), "URL no admitida") != NULL);
+    CHECK(strstr(http_last_error(), "good-key") == NULL);
+    free(body);
+    api_free(api);
+}
+
 int main(void)
 {
     setlocale(LC_CTYPE, "C.UTF-8");
@@ -357,6 +417,8 @@ int main(void)
     test_wrap();
     test_fit();
     test_keys();
+    test_invalid_utf8();
+    test_connect_share();
     test_config();
     CHECK(http_global_init() == 0);
     if (getenv("FCUBA_BASE_URL")) {
@@ -364,6 +426,7 @@ int main(void)
         test_http_bodies();
         test_http_errors();
         test_api();
+        test_http_targets();
     } else {
         check(0, "FCUBA_BASE_URL not set; run through make test", __LINE__);
     }

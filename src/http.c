@@ -28,6 +28,7 @@
 #endif
 
 #define DEFAULT_TIMEOUT_MS 20000
+#define MIN_CONNECT_MS 2000
 
 static char last_error[256];
 
@@ -200,6 +201,22 @@ static int connect_one(const struct addrinfo *a, long long deadline)
     return -1;
 }
 
+long long http_connect_share(long long left_ms, int addresses)
+{
+    long long share = left_ms / addresses;
+    if (share < MIN_CONNECT_MS)
+        share = MIN_CONNECT_MS;
+    return share < left_ms ? share : left_ms;
+}
+
+static int count_addresses(const struct addrinfo *a)
+{
+    int n = 0;
+    for (; a; a = a->ai_next)
+        n++;
+    return n;
+}
+
 static int tcp_connect(const Url *u, long long deadline)
 {
     struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM};
@@ -208,8 +225,11 @@ static int tcp_connect(const Url *u, long long deadline)
     if (rc != 0)
         return fail("no se pudo resolver el servidor", gai_strerror(rc));
     int fd = -1;
-    for (struct addrinfo *a = list; a && fd < 0; a = a->ai_next)
-        fd = connect_one(a, deadline);
+    int left = count_addresses(list);
+    for (struct addrinfo *a = list; a && fd < 0; a = a->ai_next, left--) {
+        long long now = now_ms();
+        fd = connect_one(a, now + http_connect_share(deadline - now, left));
+    }
     int saved = errno;
     freeaddrinfo(list);
     return fd >= 0 ? fd : fail("no se pudo conectar", strerror(saved));
@@ -496,7 +516,8 @@ static int exchange(const HttpRequest *req, const Url *u, HttpResponse *out)
 
 static char *full_url(const char *path_or_url)
 {
-    if (strstr(path_or_url, "://"))
+    /* Only a bare path gets the default host: anything else must carry its own scheme. */
+    if (path_or_url[0] != '/')
         return xstrdup(path_or_url);
     const char *base = getenv("FCUBA_BASE_URL");
     sb_t out = {0};

@@ -59,6 +59,16 @@ class Cli(unittest.TestCase):
             self.assertTrue(err, key)
             self.assertFalse(os.path.exists(self.config), key)
 
+    def test_base_url_without_scheme_is_rejected(self):
+        os.makedirs(os.path.dirname(self.config))
+        with open(self.config, "w", encoding="utf-8") as out:
+            out.write("api_key=good-key\nbase_url=key.invalid\n")
+        del self.env["FCUBA_BASE_URL"]
+        code, out, err = self.run_cli("whoami")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("URL no admitida", err)
+        self.assertNotIn("good-key", err)
+
     def test_private_commands_without_key(self):
         for args in (["whoami"], ["alerts"], ["chats"], ["chat", "3"]):
             code, out, err = self.run_cli(*args)
@@ -117,7 +127,7 @@ OWN_ESCAPES = re.compile(rb"\x1b\[(\?1049[hl]|\?25[hl]|\d+;1H|2K|2J|7m|0m)")
 
 
 class Tui(unittest.TestCase):
-    def start(self, key=None):
+    def start(self, key=None, command="tui"):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         if key:
@@ -131,7 +141,7 @@ class Tui(unittest.TestCase):
         self.resize(24, 80)
         self.tty = termios.tcgetattr(self.slave)
         self.output = b""
-        self.proc = subprocess.Popen([os.path.join(BUILD, "fcuba"), "tui"], env=env, stdin=self.slave,
+        self.proc = subprocess.Popen([os.path.join(BUILD, "fcuba"), command], env=env, stdin=self.slave,
                                      stdout=self.slave, stderr=self.slave)
         self.addCleanup(self.proc.wait)
         self.addCleanup(self.proc.kill)
@@ -236,6 +246,17 @@ class Tui(unittest.TestCase):
         self.see(EXPIRED.strip())
         os.write(self.master, b"q")
         self.finish()
+
+    def test_signals_at_the_key_prompt_restore_echo(self):
+        for number in (signal.SIGINT, signal.SIGTERM):
+            self.start(command="login")
+            deadline = time.monotonic() + 10
+            while termios.tcgetattr(self.slave)[3] & termios.ECHO and time.monotonic() < deadline:
+                self.read()
+            self.see("Clave API: ")
+            self.proc.send_signal(number)
+            self.assertEqual(self.proc.wait(10), -number)
+            self.assertEqual(termios.tcgetattr(self.slave), self.tty)
 
     def test_signals_restore_the_terminal(self):
         for number in (signal.SIGINT, signal.SIGTERM):

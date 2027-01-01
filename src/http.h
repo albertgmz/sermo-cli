@@ -25,6 +25,8 @@ void http_global_free(void);
 /* 0 = response received (any status), <0 = transport error. */
 int http_request(const HttpRequest *req, HttpResponse *out);
 void http_response_free(HttpResponse *r);
+/* Milliseconds one address may take to connect, out of left_ms with this many addresses still untried. */
+long long http_connect_share(long long left_ms, int addresses);
 const char *http_last_error(void);
 
 #endif

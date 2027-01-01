@@ -1,5 +1,6 @@
 #include <limits.h>
 #include <locale.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -107,20 +108,51 @@ static char *current_user(const Ctx *x)
     return user;
 }
 
+static const int quit_signals[] = {SIGINT, SIGTERM, SIGHUP, SIGQUIT};
+#define QUIT_SIGNALS (sizeof quit_signals / sizeof quit_signals[0])
+static struct termios echo_state;
+
+static void restore_echo_and_die(int number)
+{
+    tcsetattr(STDIN_FILENO, TCSAFLUSH, &echo_state);
+    signal(number, SIG_DFL);
+    raise(number);
+}
+
+/* Catches the quit signals that are not ignored; old receives the previous actions. */
+static void guard_echo(struct sigaction old[])
+{
+    struct sigaction guard = {.sa_handler = restore_echo_and_die};
+    sigemptyset(&guard.sa_mask);
+    for (size_t i = 0; i < QUIT_SIGNALS; i++) {
+        sigaction(quit_signals[i], NULL, &old[i]);
+        if (old[i].sa_handler != SIG_IGN)
+            sigaction(quit_signals[i], &guard, NULL);
+    }
+}
+
+static void unguard_echo(const struct sigaction old[])
+{
+    for (size_t i = 0; i < QUIT_SIGNALS; i++)
+        sigaction(quit_signals[i], &old[i], NULL);
+}
+
 /* Reads one line without echoing it when stdin is a terminal. */
 static char *read_secret(char *buf, int size)
 {
-    struct termios saved, silent;
-    int tty = isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &saved) == 0;
+    struct sigaction old[QUIT_SIGNALS];
+    int tty = isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &echo_state) == 0;
     if (tty) {
-        fputs("Clave API: ", stderr);
-        silent = saved;
+        struct termios silent = echo_state;
         silent.c_lflag &= ~(tcflag_t)ECHO;
+        guard_echo(old);
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &silent);
+        fputs("Clave API: ", stderr);
     }
     char *line = fgets(buf, size, stdin);
     if (tty) {
-        tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
+        tcsetattr(STDIN_FILENO, TCSAFLUSH, &echo_state);
+        unguard_echo(old);
         fputs("\n", stderr);
     }
     return line ? trim(line) : NULL;
