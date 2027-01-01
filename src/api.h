@@ -15,6 +15,10 @@ int api_call(Api *a, const char *method, const char *path, const char *json_body
 void api_error(const Api *a, int status, const char *body, sb_t *error);
 /* GET returning parsed JSON; on failure NULL and a message for the user in error. */
 Json *api_get_json(Api *a, const char *path, sb_t *error);
+/* Like api_get_json, also giving the HTTP status. */
+Json *api_get_json_status(Api *a, const char *path, int *status, sb_t *error);
+/* Raw date of the latest activity of a listed thread: bump, else last post, else creation. May be NULL. */
+const char *api_thread_date(const Json *thread);
 /* How many post positions a thread spans: removed posts keep theirs, so replyCount may fall short. */
 long long api_thread_places(const Json *thread);
 /* Number of pages: list "total" when present, otherwise fallback_total. */

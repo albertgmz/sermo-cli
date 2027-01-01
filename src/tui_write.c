@@ -238,15 +238,19 @@ static const Post *selected(Tui *t)
     return s->sel < s->nposts ? &s->posts[s->sel] : NULL;
 }
 
-/* The selected post with its BB source, or NULL with a message. */
-static Json *fetch_post(Tui *t)
+#define POST_PATH "/api/v1/posts/%lld"
+#define MESSAGE_PATH "/api/v1/conversation-messages/%lld"
+
+/* The selected post or message with its BB source, from format and its id; NULL with a message. */
+static Json *fetch_source(Tui *t, const char *format, int *status)
 {
-    if (tui_current(t)->kind != SCR_THREAD || !selected(t) || !can_write(t))
+    *status = 0;
+    if (!tui_is_text(tui_current(t)) || !selected(t) || !can_write(t))
         return NULL;
     char path[160];
-    snprintf(path, sizeof path, "/api/v1/posts/%lld", selected(t)->id);
+    snprintf(path, sizeof path, format, selected(t)->id);
     sb_free(&t->message);
-    Json *post = api_get_json(t->api, path, &t->message);
+    Json *post = api_get_json_status(t->api, path, status, &t->message);
     if (post && !json_str(json_get(post, "bodySource"))) {
         tui_message(t, "El servidor no da el texto de ese mensaje");
         json_free(post);
@@ -257,7 +261,9 @@ static Json *fetch_post(Tui *t)
 
 void tui_quote(Tui *t)
 {
-    Json *post = fetch_post(t);
+    int status;
+    int chat = tui_current(t)->kind == SCR_CHAT;
+    Json *post = fetch_source(t, chat ? MESSAGE_PATH "/quote" : POST_PATH, &status);
     sb_t quote = {0};
     if (post && write_quote(&quote, post)) {
         sb_append(&quote, "\n");
@@ -267,17 +273,30 @@ void tui_quote(Tui *t)
     json_free(post);
 }
 
+/* A message's source is only given to those who may edit it; anyone else gets "not found". */
+static int refused(int chat, int status, const Json *message)
+{
+    if (!chat)
+        return 0;
+    return status == 403 || status == 404 || (message && !json_bool(json_get(message, "canEdit")));
+}
+
 void tui_edit(Tui *t)
 {
-    Json *post = fetch_post(t);
-    if (!post)
-        return;
-    sb_t source = {0};
-    write_source(&source, json_str(json_get(post, "bodySource")));
-    Draft d = {.method = "PATCH"};
-    snprintf(d.path, sizeof d.path, "/api/v1/posts/%lld", selected(t)->id);
-    compose(t, &d, source.data);
-    sb_free(&source);
+    int status;
+    int chat = tui_current(t)->kind == SCR_CHAT;
+    const char *format = chat ? MESSAGE_PATH : POST_PATH;
+    Json *post = fetch_source(t, format, &status);
+    if (refused(chat, status, post)) {
+        tui_message(t, "No puedes editar ese mensaje");
+    } else if (post) {
+        sb_t source = {0};
+        write_source(&source, json_str(json_get(post, "bodySource")));
+        Draft d = {.method = "PATCH"};
+        snprintf(d.path, sizeof d.path, format, selected(t)->id);
+        compose(t, &d, source.data);
+        sb_free(&source);
+    }
     json_free(post);
 }
 

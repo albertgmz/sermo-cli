@@ -7,7 +7,7 @@
 
 #define STACK_MAX 16
 #define PAGE_SIZE 20
-#define NEED_KEY "Se necesita una clave API. Ejecuta: sermo_cli login"
+#define NEED_KEY "Se necesita una clave API. Ejecuta: sermo login"
 
 typedef enum { SCR_NONE, SCR_FORUMS, SCR_THREADS, SCR_THREAD, SCR_SEARCH, SCR_ALERTS, SCR_CHATS, SCR_CHAT, SCR_RECENT }
     Kind;
@@ -21,6 +21,7 @@ typedef struct {
     char *url;            /* target of an alert */
     char *detail;         /* right-hand columns, already aligned; NULL if none */
     int mark;             /* unread */
+    int top;              /* a forum or category with no parent */
 } Item;
 
 /* One post or message of a reading screen. */
@@ -50,6 +51,9 @@ typedef struct {
     long long read_position;
     long long loaded; /* tui_now() of the last fetch */
     int stale;        /* something on it was read since it was fetched */
+    char **cursors;   /* recent threads: [n] opens page n + 1 */
+    size_t ncursors;
+    long long total, seen; /* messages of a conversation, and how many when its end was last in view */
 } Screen;
 
 typedef struct Tui Tui;

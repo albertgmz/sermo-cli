@@ -51,7 +51,7 @@ void api_error(const Api *a, int status, const char *body, sb_t *error)
         return;
     }
     if (status == 401 && a->config.api_key[0]) {
-        sb_append(error, "Clave API inválida o revocada. Ejecuta: sermo_cli login");
+        sb_append(error, "Clave API inválida o revocada. Ejecuta: sermo login");
         return;
     }
     Json *j = body ? json_parse(body, strlen(body)) : NULL;
@@ -61,13 +61,13 @@ void api_error(const Api *a, int status, const char *body, sb_t *error)
     json_free(j);
 }
 
-Json *api_get_json(Api *a, const char *path, sb_t *error)
+Json *api_get_json_status(Api *a, const char *path, int *status, sb_t *error)
 {
     char *body = NULL;
-    int status = api_call(a, "GET", path, NULL, &body);
+    *status = api_call(a, "GET", path, NULL, &body);
     Json *j = NULL;
-    if (status != 200) {
-        api_error(a, status, body, error);
+    if (*status != 200) {
+        api_error(a, *status, body, error);
     } else {
         j = json_parse(body, strlen(body));
         if (!j)
@@ -75,6 +75,21 @@ Json *api_get_json(Api *a, const char *path, sb_t *error)
     }
     free(body);
     return j;
+}
+
+Json *api_get_json(Api *a, const char *path, sb_t *error)
+{
+    int status;
+    return api_get_json_status(a, path, &status, error);
+}
+
+const char *api_thread_date(const Json *thread)
+{
+    /* The live API leaves bumpedAt null on most threads. */
+    const char *date = json_str(json_get(thread, "bumpedAt"));
+    if (!date)
+        date = json_str(json_get(json_get(thread, "lastPost"), "postedAt"));
+    return date ? date : json_str(json_get(thread, "createdAt"));
 }
 
 long long api_pages(const Json *list, long long fallback_total, long long limit)

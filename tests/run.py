@@ -22,7 +22,7 @@ import unittest
 import mock_server
 
 BUILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build")
-EXPIRED = "Clave API inválida o revocada. Ejecuta: sermo_cli login\n"
+EXPIRED = "Clave API inválida o revocada. Ejecuta: sermo login\n"
 WHEN = "2026-01-02 03:04"
 
 
@@ -45,11 +45,11 @@ class Cli(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.env = dict(os.environ, XDG_CONFIG_HOME=tmp.name, SERMO_CLI_BASE_URL=self.base)
-        self.config = os.path.join(tmp.name, "sermo_cli", "config")
+        self.env = dict(os.environ, XDG_CONFIG_HOME=tmp.name, SERMO_BASE_URL=self.base)
+        self.config = os.path.join(tmp.name, "sermo", "config")
 
     def run_cli(self, *args, stdin=""):
-        done = subprocess.run([os.path.join(BUILD, "sermo_cli"), *args], input=stdin, env=self.env,
+        done = subprocess.run([os.path.join(BUILD, "sermo"), *args], input=stdin, env=self.env,
                               capture_output=True, text=True, timeout=30)
         return done.returncode, done.stdout, done.stderr
 
@@ -79,7 +79,7 @@ class Cli(unittest.TestCase):
         os.makedirs(os.path.dirname(self.config))
         with open(self.config, "w", encoding="utf-8") as out:
             out.write("api_key=good-key\nbase_url=key.invalid\n")
-        del self.env["SERMO_CLI_BASE_URL"]
+        del self.env["SERMO_BASE_URL"]
         code, out, err = self.run_cli("whoami")
         self.assertEqual((code, out), (1, ""))
         self.assertIn("URL no admitida", err)
@@ -89,7 +89,7 @@ class Cli(unittest.TestCase):
         for args in (["whoami"], ["alerts"], ["chats"], ["chat", "3"]):
             code, out, err = self.run_cli(*args)
             self.assertEqual((code, out), (1, ""), args)
-            self.assertIn("sermo_cli login", err)
+            self.assertIn("sermo login", err)
 
     def test_revoked_key(self):
         os.makedirs(os.path.dirname(self.config))
@@ -101,8 +101,8 @@ class Cli(unittest.TestCase):
     def test_forums_and_threads(self):
         self.expect(["forums"], ["43\tcategory\t0\tComunidad\t0", "44\tforum\t1\tForo Libre\t7"])
         self.expect(["threads", "44", "--page", "1", "--limit", "5"],
-                    ["9\t2\t1\tFijo\talice\t", f"10\t2\t0\tNormal  [31m\talice\t{WHEN}",
-                     "11\t2\t0\tAnon\tInvitado\t"])
+                    ["9\t2\t1\tFijo\talice\t2025-05-06 07:08", f"10\t2\t0\tNormal  [31m\talice\t{WHEN}",
+                     "11\t2\t0\tAnon\tInvitado\t2025-08-09 10:11"])
 
     def test_thread(self):
         self.expect(["thread", "10"], ["#10 Normal (página 1 de 1)", f"--- 100 #0 alice {WHEN}", "Hola mundo"])
@@ -123,7 +123,7 @@ class Cli(unittest.TestCase):
         # 0.0.0.0 reaches this machine but is not a loopback address, so a leak would show up here.
         with socket.create_server(("0.0.0.0", 0)) as listener:
             for host in ("0.0.0.0", "192.0.2.1"):
-                self.env["SERMO_CLI_BASE_URL"] = f"http://{host}:{listener.getsockname()[1]}"
+                self.env["SERMO_BASE_URL"] = f"http://{host}:{listener.getsockname()[1]}"
                 code, out, err = self.run_cli("whoami")
                 self.assertEqual((code, out), (1, ""), host)
                 self.assertIn("No se envía la clave por http:// sin cifrar; usa https://", err)
@@ -164,6 +164,7 @@ class Cli(unittest.TestCase):
              {"title": "Hola", "recipientIds": [5], "body": body}),
             (["delete-post", "141"], "141\n", "DELETE", "/api/v1/posts/141", None),
             (["delete-thread", "14"], f"14\t{url}14\n", "DELETE", "/api/v1/threads/14", None),
+            (["edit-message", "31"], "31\n", "PATCH", "/api/v1/conversation-messages/31", {"body": body}),
             (["delete-message", "31"], "31\n", "DELETE", "/api/v1/conversation-messages/31", None),
         )
         for args, out, method, path, sent in cases:
@@ -184,6 +185,15 @@ class Cli(unittest.TestCase):
             self.assertEqual(len(mock_server.WRITES), 1)
         self.assertEqual(self.write(["reply", "401"], "hola", 1), ("", EXPIRED))
 
+    def test_edit_message_refusals(self):
+        self.login()
+        self.assertEqual(self.write(["edit-message", "403"], "hola", 1),
+                         ("", "Error del servidor (403): Sin permiso\n"))
+        self.assertEqual(len(mock_server.WRITES), 1)
+        self.assertEqual(self.write(["edit-message", "401"], "hola", 1), ("", EXPIRED))
+        self.assertEqual(self.write(["edit-message", "31"], " \n", 1)[0], "")
+        self.assertEqual(mock_server.WRITES, [])
+
     def test_bad_input_is_refused_before_any_request(self):
         self.login()
         long_body, long_title = "a" * 10001, "t" * 151
@@ -194,7 +204,7 @@ class Cli(unittest.TestCase):
                  (["new-chat", "bo", "t"], "x"))
         for args, text in cases:
             del mock_server.WRITES[:]
-            done = subprocess.run([os.path.join(BUILD, "sermo_cli"), *args], env=self.env, capture_output=True,
+            done = subprocess.run([os.path.join(BUILD, "sermo"), *args], env=self.env, capture_output=True,
                                   input=text.encode("utf-8", "surrogateescape"), timeout=30)
             self.assertEqual((done.returncode, done.stdout), (1, b""), (args, text[:20]))
             self.assertTrue(done.stderr, args)
@@ -205,7 +215,7 @@ class Cli(unittest.TestCase):
         for args in (["reply", "10"], ["delete-post", "141"], ["new-chat", "bob", "t"]):
             out, err = self.write(args, "hola", 1)
             self.assertEqual(out, "")
-            self.assertIn("sermo_cli login", err)
+            self.assertIn("sermo login", err)
             self.assertEqual(mock_server.WRITES, [])
 
     def test_usage(self):
@@ -217,7 +227,7 @@ class Cli(unittest.TestCase):
         for args in bad:
             code, out, err = self.run_cli(*args)
             self.assertEqual((code, out), (2, ""), args)
-            self.assertIn("sermo_cli", err)
+            self.assertIn("sermo", err)
 
     def test_tui_needs_a_terminal(self):
         for args in ([], ["tui"]):
@@ -293,10 +303,10 @@ class Terminal(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         if key:
-            os.mkdir(os.path.join(tmp.name, "sermo_cli"))
-            with open(os.path.join(tmp.name, "sermo_cli", "config"), "w", encoding="utf-8") as out:
+            os.mkdir(os.path.join(tmp.name, "sermo"))
+            with open(os.path.join(tmp.name, "sermo", "config"), "w", encoding="utf-8") as out:
                 out.write(f"api_key={key}\n")
-        env = dict(os.environ, XDG_CONFIG_HOME=tmp.name, SERMO_CLI_BASE_URL=Cli.base, LC_ALL="C")
+        env = dict(os.environ, XDG_CONFIG_HOME=tmp.name, SERMO_BASE_URL=Cli.base, LC_ALL="C")
         self.tmp = tmp.name
         self.reply = os.path.join(tmp.name, "reply")
         self.seen = os.path.join(tmp.name, "seen")
@@ -308,7 +318,7 @@ class Terminal(unittest.TestCase):
         env.update(EDITOR=editor, TMPDIR=tmp.name, FAKE_REPLY=self.reply, FAKE_SEEN=self.seen)
         env.pop("VISUAL", None)
         env["NO_COLOR"] = no_color
-        env["SERMO_CLI_REFRESH_MS"] = refresh_ms
+        env["SERMO_REFRESH_MS"] = refresh_ms
         del mock_server.WRITES[:]
         del mock_server.READS[:]
         self.master, self.slave = pty.openpty()
@@ -317,7 +327,7 @@ class Terminal(unittest.TestCase):
         self.resize(24, 80)
         self.tty = termios.tcgetattr(self.slave)
         self.output = b""
-        self.proc = subprocess.Popen([os.path.join(BUILD, "sermo_cli"), command], env=env, stdin=self.slave,
+        self.proc = subprocess.Popen([os.path.join(BUILD, "sermo"), command], env=env, stdin=self.slave,
                                      stdout=self.slave, stderr=self.slave, start_new_session=True)
         self.addCleanup(self.proc.wait)
         self.addCleanup(self.proc.kill)
@@ -367,7 +377,7 @@ class Terminal(unittest.TestCase):
             return json.load(src)
 
     def drafts(self):
-        return [name for name in os.listdir(self.tmp) if name.startswith("sermo_cli-")]
+        return [name for name in os.listdir(self.tmp) if name.startswith("sermo-")]
 
     def open_two_posts(self):
         self.start("good-key")
@@ -464,7 +474,7 @@ class Tui(Terminal):
         self.assertEqual(self.drafts(), [])
         self.will_write("no lo mandes")
         self.press(b"c", "¿Enviar? s/n")
-        self.press(b"n", "No enviado", "sermo_cli-")
+        self.press(b"n", "No enviado", "sermo-")
         with open(os.path.join(self.tmp, self.drafts()[0]), encoding="utf-8") as src:
             self.assertEqual(src.read(), "no lo mandes")
         self.assertEqual(mock_server.WRITES, [])
@@ -487,7 +497,7 @@ class Tui(Terminal):
                         (201, {"thread": {"id": 77}}))
         self.press(b"c", "Título: ")
         self.press(b"Otro\r", "¿Enviar? s/n")
-        self.press(b"s", "Sin permiso", "sermo_cli-")
+        self.press(b"s", "Sin permiso", "sermo-")
         self.assertEqual(len(self.drafts()), 1)
         self.quit(b"qq")
 
@@ -568,8 +578,8 @@ class Tui(Terminal):
     def test_private_screens_without_key(self):
         self.start()
         self.see("Foro Libre")
-        self.press(UP + UP + UP + b"\r", "Se necesita una clave API. Ejecuta: sermo_cli login")
-        self.press(b"b" + DOWN + b"\r", "Se necesita una clave API. Ejecuta: sermo_cli login")
+        self.press(UP + UP + UP + b"\r", "Se necesita una clave API. Ejecuta: sermo login")
+        self.press(b"b" + DOWN + b"\r", "Se necesita una clave API. Ejecuta: sermo login")
         os.write(self.master, b"qq")
         self.finish()
 
@@ -624,6 +634,68 @@ class Everyday(Terminal):
         self.assertNotIn("/api/v1/nodes/unread", mock_server.READS)
         self.quit()
 
+    def test_recent_threads_have_pages_and_only_threads(self):
+        del mock_server.FEEDS[:]
+        self.opened(None)
+        mark = self.press(ON_RECENT, "Nuevo", "Normal", "página 1", "[<>]Pág", "Comando")
+        self.assertNotIn(b"Ajeno", self.output[mark:])
+        mark = self.press(b">", "Antiguo", "página 2", "Comando")
+        loaded = self.output.index(b"Cargando...", mark)  # before it, the old page is drawn again
+        self.assertNotIn(b"Nuevo", plain(self.output[loaded:]))
+        del mock_server.READS[:]
+        self.press(b">x<", "Nuevo", "página 1", "Comando")
+        self.assertEqual(mock_server.READS, ["/api/v1/feed"])  # there is no page 3
+        for asked in mock_server.FEEDS:  # naming the top forums leaves the wall posts out of the page
+            self.assertEqual([part for part in asked if part.startswith("forumIds=")], ["forumIds=43"])
+        self.quit(b"qq")
+
+    def test_new_messages_are_announced_until_the_end_is_in_view(self):
+        self.open_long_chat(8)
+        self.press(b"\r", "página 3 de 3", "largo")
+        info = mock_server.FIXTURES["/api/v1/conversations/5"]
+        mark = len(self.output)
+        self.fixture("/api/v1/conversations/5", dict(info, messageCount=45))
+        self.see("[2 mensajes nuevos ↓]", since=mark)
+        self.press(b"<", "medio", "[2 mensajes nuevos ↓]")
+        self.press(b">", "previo", "[2 mensajes nuevos ↓]")
+        self.assertEqual(mock_server.WRITES, [])
+        mark = self.press(b"G", "final", "[?]")  # no prompt line this small, only the hints
+        self.idle(1)
+        self.assertNotIn("mensajes nuevos", self.output[mark:].decode(errors="ignore"))
+        self.assertEqual(mock_server.WRITES[0], ("PUT", "/api/v1/conversations/5/read", {}))
+        self.quit()
+
+    def open_chat(self, title, shown):
+        self.opened()
+        self.press(UP * 2 + b"\r", title)
+        self.press(b"\r", shown, "Comando")
+
+    def test_edit_and_quote_a_conversation_message(self):
+        self.open_chat("Charla", "que bola")
+        self.will_write("corregido")
+        self.press(b"e", "¿Enviar? s/n")
+        self.assertEqual(self.edited()[2], "que [i]bola[/i]\n")
+        self.press(b"s", "Enviado")
+        self.will_write("respondo")
+        self.press(b"R", "¿Enviar? s/n")
+        self.assertEqual(self.edited()[2], '[QUOTE="alice, convMessage: 31, member: 1"]que bola[ /QUOTE] [ QUOTE]fuera'
+                                           '[/QUOTE]\n\n')
+        self.press(b"s", "Enviado")
+        self.assertEqual(mock_server.WRITES, [
+            ("PATCH", "/api/v1/conversation-messages/31", {"body": "corregido"}),
+            ("POST", "/api/v1/conversations/3/messages", {"body": "respondo"})])
+        self.quit()
+
+    def test_messages_of_others_cannot_be_edited(self):
+        self.fixture("/api/v1/conversations", {"items": [
+            {"id": 4, "title": "Reciente", "isUnread": False, "newestMessage": None}]})
+        self.open_chat("Reciente", "avisado")
+        self.press(b"e", "No puedes editar ese mensaje")
+        self.press(b"n", BAR + "─ alice", "Comando")
+        self.press(b"e", "No puedes editar ese mensaje")
+        self.assertFalse(os.path.exists(self.seen))
+        self.quit()
+
     def test_unread_marks_first_unread_and_mark_read(self):
         self.opened()
         self.press(UP, MARK + "  Foro Libre")  # the selected row is inverted, not coloured
@@ -635,7 +707,7 @@ class Everyday(Terminal):
         self.assertEqual(mock_server.WRITES, [("PUT", "/api/v1/threads/15/read", {"position": 21})])
         del mock_server.READS[:]
         self.press(b"b", "Normal", "Recientes", "Comando")
-        self.assertIn("/api/v1/thread-rankings", mock_server.READS)
+        self.assertIn("/api/v1/feed", mock_server.READS)
         self.quit(b"qq")
 
     def test_search_result_opens_its_page_and_post(self):
@@ -775,12 +847,12 @@ class Everyday(Terminal):
         self.press(b"\r", "primera", lines, "[?]Ayuda [r]Recargar [b]Atrás [<>]Pág" + writing, "Comando")
         self.press(b"bb", "Foro Libre", "[/]Buscar")
         self.press(UP * 2 + b"\r", "Charla", rows, listed + " [c]Nuevo", "Comando")
-        self.press(b"\r", "que bola", lines, "[?]Ayuda [r]Recargar [b]Atrás [<>]Pág [c]Responder [d]Borrar",
+        self.press(b"\r", "que bola", lines, "[?]Ayuda [r]Recargar [b]Atrás [<>]Pág" + writing,
                    "Comando")
         self.press(b"bb", "Foro Libre", "[/]Buscar")
         self.press(UP + b"\r", "reply", "Normal", rows, listed, "Comando")
         self.press(b"b", "Foro Libre", "[/]Buscar")
-        self.press(UP + b"\r", "Nuevo", rows, listed + " [u]No leído", "Comando")
+        self.press(UP + b"\r", "Nuevo", rows, listed + " [<>]Pág [u]No leído", "Comando")
         self.quit(b"qq")
 
     def open_long_chat(self, rows):
@@ -1026,7 +1098,7 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     Cli.base = f"http://127.0.0.1:{server.server_port}"
     unit = subprocess.run([os.path.join(BUILD, "test_unit")], timeout=60,
-                          env=dict(os.environ, SERMO_CLI_BASE_URL=Cli.base))
+                          env=dict(os.environ, SERMO_BASE_URL=Cli.base))
     cli = unittest.main(argv=sys.argv[:1], exit=False).result
     server.shutdown()
     return 0 if unit.returncode == 0 and cli.wasSuccessful() else 1

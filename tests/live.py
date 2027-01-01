@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-BINARY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "sermo_cli")
+BINARY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "sermo")
 
 
 def run(env, *args):
@@ -27,10 +27,10 @@ def rows(env, pattern, *args):
 
 def main():
     with tempfile.TemporaryDirectory() as config:
-        env = {k: v for k, v in os.environ.items() if k != "SERMO_CLI_BASE_URL"}
+        env = {k: v for k, v in os.environ.items() if k != "SERMO_BASE_URL"}
         env["XDG_CONFIG_HOME"] = config
         rows(env, r"\d+\t[a-z]+\t\d+\t[^\t]+\t\d+", "forums")
-        threads = rows(env, r"\d+\t\d+\t[01]\t[^\t]+\t[^\t]+\t(\d{4}-\d\d-\d\d \d\d:\d\d)?", "threads", "44")
+        threads = rows(env, r"\d+\t\d+\t[01]\t[^\t]+\t[^\t]+\t\d{4}-\d\d-\d\d \d\d:\d\d", "threads", "44")
         tid = next(t[0] for t in threads if t[2] == "0")
         lines = run(env, "thread", tid)
         header = re.fullmatch(rf"#{tid} .+ \(página 1 de \d+\)", lines[0])

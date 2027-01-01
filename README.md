@@ -1,4 +1,4 @@
-# sermo_cli
+# sermo
 
 A small terminal client for the fcuba.net forum, written in C11. HTTP and the terminal UI are our own;
 TLS is a vendored mbedTLS. No curl, no ncurses.
@@ -10,18 +10,18 @@ TLS is a vendored mbedTLS. No curl, no ncurses.
 
 ## Build
 
-    make            # -> build/sermo_cli
+    make            # -> build/sermo
 
 ## Login
 
 Reading the forum works without an account. Writing, alerts and chats need an API key from
 <https://fcuba.net/account/api>:
 
-    ./build/sermo_cli login     # paste the key when asked (not echoed)
-    ./build/sermo_cli logout
+    ./build/sermo login     # paste the key when asked (not echoed)
+    ./build/sermo logout
 
-The key is stored in `$XDG_CONFIG_HOME/sermo_cli/config` (or `~/.config/...`) with mode 0600.
-`SERMO_CLI_BASE_URL` (or `base_url` in the config file) points the client at another server.
+The key is stored in `$XDG_CONFIG_HOME/sermo/config` (or `~/.config/...`) with mode 0600.
+`SERMO_BASE_URL` (or `base_url` in the config file) points the client at another server.
 
 Security note: the key is sent only over `https://`, or over `http://` to a loopback host (`localhost`, `::1`,
 `127.0.0.0/8`) for local tests. The key goes to whatever `https://` host the base URL names, so only point it at
@@ -29,28 +29,29 @@ a server you trust.
 
 ## Commands
 
-    sermo_cli                       terminal UI (same as sermo_cli tui)
-    sermo_cli whoami
-    sermo_cli forums
-    sermo_cli threads <nodeId>      [--page N] [--limit N]
-    sermo_cli thread <threadId>     [--page N] [--limit N]
-    sermo_cli search <query>
-    sermo_cli alerts
-    sermo_cli chats
-    sermo_cli chat <conversationId> [--page N] [--limit N]
+    sermo                       terminal UI (same as sermo tui)
+    sermo whoami
+    sermo forums
+    sermo threads <nodeId>      [--page N] [--limit N]
+    sermo thread <threadId>     [--page N] [--limit N]
+    sermo search <query>
+    sermo alerts
+    sermo chats
+    sermo chat <conversationId> [--page N] [--limit N]
 
 ## Escribir
 
 El texto (BB code, máximo 10000 caracteres; títulos, 150) se lee de la entrada estándar:
 
-    sermo_cli new-thread <nodeId> <título>      < texto.txt
-    sermo_cli reply <threadId>                  < texto.txt
-    sermo_cli edit <postId>                     < texto.txt
-    sermo_cli send <conversationId>             < texto.txt
-    sermo_cli new-chat <usuario> <título>       < texto.txt
-    sermo_cli delete-post <postId>
-    sermo_cli delete-thread <threadId>
-    sermo_cli delete-message <messageId>
+    sermo new-thread <nodeId> <título>      < texto.txt
+    sermo reply <threadId>                  < texto.txt
+    sermo edit <postId>                     < texto.txt
+    sermo send <conversationId>             < texto.txt
+    sermo edit-message <messageId>          < texto.txt
+    sermo new-chat <usuario> <título>       < texto.txt
+    sermo delete-post <postId>
+    sermo delete-thread <threadId>
+    sermo delete-message <messageId>
 
 Si va bien se imprime el id (en los hilos, también su dirección web). Los borrados son reversibles en el servidor y
 no piden confirmación en la línea de órdenes. Si el servidor rechaza algo se muestra su mensaje y se sale con 1.
@@ -82,8 +83,8 @@ siendo un archivo privado tuyo.
 | `u`                  | Abrir el hilo en el primer mensaje no leído                  |
 | `n` `p`              | Seleccionar mensaje siguiente / anterior                     |
 | `c`                  | Responder; hilo o chat nuevo en las listas                   |
-| `R`                  | Responder citando el mensaje seleccionado                    |
-| `e`                  | Editar el mensaje seleccionado (hilos)                       |
+| `R`                  | Responder citando el mensaje seleccionado (hilos y chats)    |
+| `e`                  | Editar el mensaje seleccionado (en chats, solo los tuyos)    |
 | `d`                  | Borrar el seleccionado (`s/n`); si es el primero, el hilo    |
 
 Las teclas que sirven en la pantalla actual se ven siempre: las de moverse en el borde inferior del marco y las demás
@@ -108,8 +109,9 @@ La interfaz imita a las BBS de los 80 y 90: marcos dobles, 16 colores y barra de
 
 ## Uso diario
 
-- `[Recientes]` muestra los 20 hilos con actividad más reciente de todos los foros
-  (`GET /api/v1/thread-rankings?by=latestPosts`); funciona sin cuenta.
+- `[Recientes]` muestra los hilos con actividad más reciente de todos los foros, en páginas de 20 que se recorren
+  con `<` y `>` (`GET /api/v1/feed?scope=latest`; las publicaciones de muro no se listan, así que una página puede
+  traer menos de 20); funciona sin cuenta.
 - Enter en un resultado de búsqueda abre la página del mensaje encontrado y lo deja seleccionado.
 - Enter en una alerta abre su hilo, mensaje o conversación y la marca como leída. Las que apuntan a otra cosa
   (créditos, perfiles, recursos...) solo dan un aviso.
@@ -117,6 +119,8 @@ La interfaz imita a las BBS de los 80 y 90: marcos dobles, 16 colores y barra de
   mensaje llega a verse en pantalla. Una conversación se abre en el primer mensaje sin leer (o en el último). Sin
   cuenta no hay marcas y no se escribe nada.
 - La conversación abierta se actualiza sola cada 15 segundos (peticiones normales, sin WebSocket).
+- Si llegan mensajes mientras lees más arriba, no se mueve la pantalla ni se marcan como leídos: la línea de órdenes
+  avisa con `[N mensajes nuevos ↓]` hasta que llegas al final.
 - En hilos y conversaciones el título indica las líneas visibles (`12-31 de 240`) de la página actual.
 
 ## Tests
@@ -132,9 +136,9 @@ Measured on Linux x86-64: binary 778 KiB (796,968 bytes); resident memory of the
 
 ## Known limits
 
-- Conversation messages cannot be edited or quoted; drafts kept after a failure are resent by hand.
+- Drafts kept after a failure are resent by hand.
 - Requests are synchronous; the UI waits while "Cargando..." is shown (20 s timeout).
 - The automatic refresh of a conversation follows new messages only when you are at the end of the last page.
-- `[Recientes]` is a single page of 20 threads.
 - No images or attachments, no mouse, no themes.
-- `sermo_cli threads` leaves the date column empty when the server sends no `bumpedAt`.
+- The new-message count is the change in the conversation's `messageCount`, so a message deleted in the same
+  interval hides one.

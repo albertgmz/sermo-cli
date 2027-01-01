@@ -23,7 +23,7 @@ static const char *draft_dir(void)
 char *draft_create(const char *text)
 {
     sb_t path = {0};
-    sb_appendf(&path, "%s/sermo_cli-XXXXXX", draft_dir());
+    sb_appendf(&path, "%s/sermo-XXXXXX", draft_dir());
     int fd = mkstemp(path.data);
     if (fd < 0) {
         sb_free(&path);

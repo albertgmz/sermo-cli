@@ -22,7 +22,8 @@ Add a test with bumpedAt null.
 ## C. [Recientes] with pages
 The current `GET /api/v1/thread-rankings?by=latestPosts` is capped at 20 and has no cursor. Use
 `GET /api/v1/feed?scope=latest&limit=20[&cursor=...]` (cursor paging, works for guests) and keep only items of
-type `thread` (item.thread; ignore profilePost/other types). `<` / `>` move pages; the title/border shows the
+type `post` (item.thread with its newest post; ignore profilePost/other types). Name the top forums with
+`forumIds` so the server lists threads only: without it wall posts fill most of each page. `<` / `>` move pages; the title/border shows the
 page (e.g. `página 2`), the last page has no next. Tests with a mocked two-page feed and a foreign item type.
 
 ## D. New messages notice in an open conversation

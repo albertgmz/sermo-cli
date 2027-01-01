@@ -348,6 +348,8 @@ static void draw_text(Canvas *c, const Layout *l, Screen *s)
     if (s->top > last)
         s->top = last;
     s->bottom = s->top == last;
+    if (s->bottom && s->loaded_page == s->pages)
+        s->seen = s->total;
     follow_selection(s, starts, height);
     char *line = wrapped.data;
     for (size_t i = 0; i < s->top; i++)
@@ -447,6 +449,14 @@ static void screen_name(const Tui *t, const Screen *s, sb_t *out)
     sb_append(out, s->title ? s->title : s->name);
 }
 
+static void page_label(const Screen *s, sb_t *out)
+{
+    if (tui_is_text(s) || s->kind == SCR_THREADS)
+        sb_appendf(out, "página %lld de %lld", s->page, s->pages);
+    else if (s->kind == SCR_RECENT) /* a cursor list has no total */
+        sb_appendf(out, "página %lld", s->page);
+}
+
 /* Page, and lines in view or selected row; of the help, only when it does not fit. */
 static void position(const Tui *t, const Screen *s, sb_t *out)
 {
@@ -456,8 +466,7 @@ static void position(const Tui *t, const Screen *s, sb_t *out)
             sb_appendf(out, "%zu-%zu de %zu", t->help_top + 1, t->help_top + tui_view_height(t), HELP_COUNT);
         return;
     }
-    if (tui_is_text(s) || s->kind == SCR_THREADS)
-        sb_appendf(out, "página %lld de %lld", s->page, s->pages);
+    page_label(s, out);
     const char *dot = out->len ? " · " : "";
     if (tui_is_text(s) && s->lines) {
         size_t end = s->top + tui_view_height(t);
@@ -505,7 +514,7 @@ static void add_hints(const Tui *t, const Screen *s, sb_t *line)
         [SCR_RECENT] = " [u]No leído",
         [SCR_CHATS] = " [c]Nuevo",
         [SCR_THREAD] = " [c]Responder [R]Citar [e]Editar [d]Borrar",
-        [SCR_CHAT] = " [c]Responder [d]Borrar",
+        [SCR_CHAT] = " [c]Responder [R]Citar [e]Editar [d]Borrar",
     };
     sb_appendf(line, "[?]Ayuda %s", keys[s->kind]);
     if (s->pages > 1)
@@ -551,6 +560,13 @@ static void draw_keys(const Tui *t, const Screen *s, Canvas *c)
 static void draw_idle(const Tui *t, const Layout *l, const Screen *s, Canvas *c)
 {
     sb_t all = {0}, line = {0};
+    if (s->total > s->seen) {
+        long long n = s->total - s->seen;
+        sb_appendf(&line, n == 1 ? "[%lld mensaje nuevo ↓]" : "[%lld mensajes nuevos ↓]", n);
+        canvas_print(c, ST_PROMPT, line.data);
+        sb_free(&line);
+        return;
+    }
     if (l->framed) {
         canvas_print(c, ST_PROMPT, "Comando: ");
         canvas_print(c, ST_BRIGHT, CURSOR);

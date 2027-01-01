@@ -63,7 +63,11 @@ int tui_push(Tui *t, Kind kind, long long id, const char *name, long long page)
 
 void tui_pop(Tui *t)
 {
-    tui_content_free(tui_current(t));
+    Screen *s = tui_current(t);
+    tui_content_free(s);
+    for (size_t i = 0; i < s->ncursors; i++)
+        free(s->cursors[i]);
+    free(s->cursors);
     free(tui_current(t)->name);
     t->depth--;
 }
@@ -326,10 +330,10 @@ static void select_first_forum(Screen *s)
             s->sel = i;
 }
 
-/* SERMO_CLI_REFRESH_MS is only for the tests, so that they need not wait for a real poll. */
+/* SERMO_REFRESH_MS is only for the tests, so that they need not wait for a real poll. */
 static long long refresh_interval(void)
 {
-    const char *set = getenv("SERMO_CLI_REFRESH_MS");
+    const char *set = getenv("SERMO_REFRESH_MS");
     long long ms = set ? atoll(set) : 0;
     return ms > 0 ? ms : 15000;
 }

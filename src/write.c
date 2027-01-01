@@ -458,7 +458,8 @@ int write_quote(sb_t *out, const Json *post)
     write_source(&source, raw);
     sb_append(out, "[QUOTE=\"");
     append_name(out, author);
-    sb_appendf(out, "post: %lld", json_int(json_get(post, "id")));
+    const Json *message = json_get(post, "messageId"); /* only the quote of a conversation message has it */
+    sb_appendf(out, "%s: %lld", message ? "convMessage" : "post", json_int(message ? message : json_get(post, "id")));
     if (json_type(json_get(author, "id")) == JSON_NUMBER)
         sb_appendf(out, ", member: %lld", json_int(json_get(author, "id")));
     sb_append(out, "\"]");

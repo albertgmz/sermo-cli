@@ -16,9 +16,9 @@ const char *config_path(void)
     const char *home = getenv("HOME");
     int n;
     if (xdg && xdg[0] == '/')
-        n = snprintf(path, sizeof path, "%s/sermo_cli/config", xdg);
+        n = snprintf(path, sizeof path, "%s/sermo/config", xdg);
     else if (home && home[0])
-        n = snprintf(path, sizeof path, "%s/.config/sermo_cli/config", home);
+        n = snprintf(path, sizeof path, "%s/.config/sermo/config", home);
     else
         return NULL;
     return n > 0 && (size_t)n < sizeof path ? path : NULL;
@@ -65,7 +65,7 @@ static int read_file(Config *c)
 int config_load(Config *c)
 {
     int rc = read_file(c);
-    const char *env = getenv("SERMO_CLI_BASE_URL");
+    const char *env = getenv("SERMO_BASE_URL");
     if (env && env[0])
         copy_value(c->base_url, sizeof c->base_url, env);
     else if (!c->base_url[0])

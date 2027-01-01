@@ -8,7 +8,7 @@ typedef struct {
     char base_url[256];
 } Config;
 
-/* 0 found, 1 absent, <0 error. SERMO_CLI_BASE_URL overrides base_url. */
+/* 0 found, 1 absent, <0 error. SERMO_BASE_URL overrides base_url. */
 int config_load(Config *c);
 /* 0 ok. Creates the directory with 0700 and the file with 0600. */
 int config_save_key(const char *key);

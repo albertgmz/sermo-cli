@@ -56,7 +56,7 @@ static int need_key(const Ctx *x)
 {
     if (x->config.api_key[0])
         return 1;
-    fputs("Se necesita una clave API. Ejecuta: sermo_cli login\n", stderr);
+    fputs("Se necesita una clave API. Ejecuta: sermo login\n", stderr);
     return 0;
 }
 
@@ -105,7 +105,7 @@ static char *current_user(const Ctx *x)
     const char *name = json_str(json_get(json_get(j, "user"), "username"));
     char *user = name ? str_oneline(name) : NULL;
     if (!user)
-        fputs("Clave API inválida o revocada. Ejecuta: sermo_cli login\n", stderr);
+        fputs("Clave API inválida o revocada. Ejecuta: sermo login\n", stderr);
     json_free(j);
     return user;
 }
@@ -247,7 +247,9 @@ static void thread_row(const Json *t)
     put_flag(json_get(t, "isSticky"), '\t');
     put_text(json_get(t, "title"), '\t');
     put_author(json_get(t, "author"), '\t');
-    put_date(json_get(t, "bumpedAt"), '\n');
+    char date[17];
+    format_date(api_thread_date(t), date);
+    printf("%s\n", date);
 }
 
 static void search_row(const Json *hit)
@@ -467,6 +469,11 @@ static int cmd_send(Ctx *x)
     return send_text(x, "POST", "/api/v1/conversations/%lld/messages", "");
 }
 
+static int cmd_edit_message(Ctx *x)
+{
+    return send_text(x, "PATCH", "/api/v1/conversation-messages/%lld", NULL);
+}
+
 static int valid_title(const char *title)
 {
     const char *why = write_check(title, strlen(title), TITLE_MAX);
@@ -561,6 +568,7 @@ static const Command commands[] = {
     {"chats", cmd_chats, ARG_NONE, 0},    {"chat", cmd_chat, ARG_ID, 1},
     {"tui", cmd_tui, ARG_NONE, 0},        {"reply", cmd_reply, ARG_ID, 0},
     {"edit", cmd_edit, ARG_ID, 0},        {"send", cmd_send, ARG_ID, 0},
+    {"edit-message", cmd_edit_message, ARG_ID, 0},
     {"new-thread", cmd_new_thread, ARG_ID_TITLE, 0},
     {"new-chat", cmd_new_chat, ARG_TEXT_TITLE, 0},
     {"delete-post", cmd_delete_post, ARG_ID, 0},
@@ -570,12 +578,13 @@ static const Command commands[] = {
 
 static int usage(void)
 {
-    fputs("Uso: sermo_cli [login | logout | whoami | forums | threads <nodeId> | thread <threadId> |\n"
+    fputs("Uso: sermo [login | logout | whoami | forums | threads <nodeId> | thread <threadId> |\n"
           "            search <texto> | alerts | chats | chat <conversationId> | tui]\n"
           "     threads, thread y chat admiten --page N y --limit N (1-100)\n"
-          "     sermo_cli new-thread <nodeId> <título> | reply <threadId> | edit <postId> |\n"
-          "           send <conversationId> | new-chat <usuario> <título>   (el texto, por la entrada)\n"
-          "     sermo_cli delete-post <postId> | delete-thread <threadId> | delete-message <messageId>\n",
+          "     sermo new-thread <nodeId> <título> | reply <threadId> | edit <postId> |\n"
+          "           send <conversationId> | edit-message <messageId> |\n"
+          "           new-chat <usuario> <título>   (el texto, por la entrada)\n"
+          "     sermo delete-post <postId> | delete-thread <threadId> | delete-message <messageId>\n",
           stderr);
     return EXIT_USAGE;
 }

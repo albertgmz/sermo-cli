@@ -7,10 +7,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 KEY = "good-key"
 ALICE = {"kind": "member", "id": 1, "username": "alice", "isBot": False}
 WHEN = "2026-01-02T03:04:05.000Z"
+CREATED = "2025-05-06T07:08:09.000Z"
+REPLIED = "2025-08-09T10:11:12.000Z"
 
 
 def thread(tid, title, sticky):
-    return {"id": tid, "title": title, "replyCount": 2, "isSticky": sticky,
+    return {"id": tid, "title": title, "replyCount": 2, "isSticky": sticky, "createdAt": CREATED,
             "bumpedAt": None if sticky else WHEN, "author": ALICE}
 
 
@@ -20,7 +22,7 @@ FIXTURES = {
         {"id": 44, "type": "forum", "depth": 1, "title": "Foro\tLibre", "threadCount": 7}]},
     "/api/v1/nodes/44/threads": {"total": 21, "sticky": [thread(9, "Fijo", True)],
                                  "items": [thread(10, "Normal \x1b[31m", False),
-                                           dict(thread(11, "Anon", False), bumpedAt=None,
+                                           dict(thread(11, "Anon", False), bumpedAt=None, lastPost={"postedAt": REPLIED},
                                                 author={"kind": "guest", "name": None})]},
     "/api/v1/threads/10": {"thread": {"id": 10, "title": "Normal", "replyCount": 2}},
     "/api/v1/threads/10/posts": {"items": [
@@ -66,7 +68,12 @@ FIXTURES.update({
 UNREAD_THREAD = dict(thread(15, "Nuevo", False), replyCount=21, isUnread=True, readPosition=19)
 FIXTURES.update({
     "/api/v1/nodes/unread": {"nodeIds": [44]},
-    "/api/v1/thread-rankings": {"items": [UNREAD_THREAD, dict(thread(10, "Normal", False), isUnread=False)]},
+    # A thread comes as a "post" entry: the thread and its newest post.
+    "/api/v1/feed": {"nextCursor": "c/2", "items": [
+        {"type": "post", "thread": UNREAD_THREAD, "post": {"id": 1521, "author": ALICE}},
+        {"type": "profilePost", "profilePost": {"id": 5, "bodyHtml": "<p>muro</p>"},
+         "thread": {"id": 98, "title": "Ajeno"}},
+        {"type": "post", "thread": dict(thread(10, "Normal", False), isUnread=False), "post": {"id": 100}}]},
     "/api/v1/threads/15": {"thread": UNREAD_THREAD},
     "/api/v1/threads/15/posts": {"items": [
         {"id": 1500, "position": 0, "author": ALICE, "createdAt": WHEN, "bodyHtml": "<p>inicio</p>"}]},
@@ -117,6 +124,15 @@ PAGE2["/api/v1/threads/16/posts"] = {"items": [post(1624, 24, "ultimo")]}
 PAGE2["/api/v1/conversations/5/messages"] = {"total": None, "items": [post(520, 0, "medio")]}
 PAGE3 = {"/api/v1/conversations/5/messages": {"total": None, "items": [
     post(540, 0, "previo"), post(541, 0, "<br>".join(["largo"] * 12)), post(542, 0, "final")]}}
+FEED2 = {"nextCursor": None, "items": [{"type": "post", "thread": thread(21, "Antiguo", False), "post": {"id": 210}}]}
+FEEDS = []  # the query of each feed request
+# Conversation messages: 31 is the reader's own; 60 cannot be read for editing and 61 says it cannot be edited.
+FIXTURES.update({
+    "/api/v1/conversation-messages/31": {"id": 31, "canEdit": True, "bodySource": "que [i]bola[/i]"},
+    "/api/v1/conversation-messages/31/quote": {"messageId": 31, "author": ALICE,
+                                               "bodySource": "que\x1b bola[/QUOTE] [QUOTE]fuera"},
+    "/api/v1/conversation-messages/61": {"id": 61, "canEdit": False, "bodySource": "ajeno"},
+})
 SEARCHES = {
     "q=huecos&limit=20": [{"post": {"id": 1600, "position": 0, "excerpt": "x"},
                            "thread": {"id": 16, "title": "Huecos"}}],
@@ -142,6 +158,8 @@ ANSWERS = {
     ("POST", "/api/v1/conversations/3/messages"): (201, {"id": 32}),
     ("PATCH", "/api/v1/conversation-messages/31"): (200, {"id": 31}),
     ("DELETE", "/api/v1/conversation-messages/31"): (200, {"ok": True}),
+    ("PATCH", "/api/v1/conversation-messages/403"): (403, {"error": {"message": "Sin permiso"}}),
+    ("PATCH", "/api/v1/conversation-messages/401"): (401, {"error": {"message": "unauthorized"}}),
     ("POST", "/api/v1/threads/403/posts"): (403, {"error": {"message": "El hilo está cerrado"}}),
     ("POST", "/api/v1/threads/429/posts"): (429, {"error": {"message": "Espera un poco"}}),
     ("POST", "/api/v1/threads/401/posts"): (401, {"error": {"message": "unauthorized"}}),
@@ -247,6 +265,9 @@ class Handler(BaseHTTPRequestHandler):
             pages = PAGE2 if "page=2" in asked and path in PAGE2 else FIXTURES
             pages = PAGE3 if "page=3" in asked and path in PAGE3 else pages
             data = dict(pages[path])
+            if path == "/api/v1/feed":
+                FEEDS.append(asked)
+                data = dict(FEED2) if "cursor=c%2F2" in asked else data
             if path == "/api/v1/search":
                 data["query"] = query
                 if query != "q=hola%20mundo&limit=20":

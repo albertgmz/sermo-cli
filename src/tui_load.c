@@ -79,6 +79,7 @@ static void forum_item(Screen *s, const Json *node)
     if (!category)
         sb_appendf(&detail, "%6lld hilos ", json_int(json_get(node, "threadCount")));
     item->detail = detail.data;
+    item->top = json_int(json_get(node, "depth")) == 0;
 }
 
 /* Text in exactly cols columns. */
@@ -92,11 +93,9 @@ static void add_column(sb_t *sb, const char *text, int cols)
 /* Author, replies and date, under the names that draw_heading gives them. The time comes last, so that it can be left out. */
 static char *thread_columns(const Json *thread)
 {
-    const Json *date = json_get(thread, "bumpedAt");
     char when[17];
     sb_t out = {0};
-    /* The live API leaves bumpedAt null on most threads. */
-    format_date(json_str(json_str(date) ? date : json_get(json_get(thread, "lastPost"), "postedAt")), when);
+    format_date(api_thread_date(thread), when);
     add_column(&out, api_author(json_get(thread, "author")), 12);
     sb_appendf(&out, " %5lld  %-16s ", json_int(json_get(thread, "replyCount")), when);
     return out.data;
@@ -232,11 +231,68 @@ static int load_threads(Tui *t, Screen *s)
     return items != NULL;
 }
 
+/* Keeps the cursor that opens the page after this one. */
+static void keep_cursor(Screen *s, const char *next)
+{
+    size_t at = (size_t)s->page;
+    if (at >= s->ncursors) {
+        s->cursors = xrealloc(s->cursors, (at + 1) * sizeof *s->cursors);
+        while (s->ncursors <= at)
+            s->cursors[s->ncursors++] = NULL;
+    }
+    free(s->cursors[at]);
+    s->cursors[at] = next ? xstrdup(next) : NULL;
+    s->pages = next ? s->page + 1 : s->page;
+}
+
+#define FEED_FORUMS_MAX 20 /* the server refuses more */
+
+/* Naming every top forum leaves only threads in the feed; wall posts would fill most of each page. */
+static void name_forums(const Screen *forums, sb_t *path)
+{
+    sb_t names = {0};
+    int count = 0;
+    for (size_t i = 0; i < forums->count; i++) {
+        if (!forums->items[i].top)
+            continue;
+        sb_appendf(&names, "&forumIds=%lld", forums->items[i].id);
+        count++;
+    }
+    if (count && count <= FEED_FORUMS_MAX)
+        sb_append(path, names.data);
+    sb_free(&names);
+}
+
+/* A thread comes as a "post" entry, with its newest post; anything else is not listed. */
+static void feed_item(const Tui *t, Screen *s, const Json *item)
+{
+    const char *type = json_str(json_get(item, "type"));
+    const Json *thread = json_get(item, "thread");
+    if (!type || strcmp(type, "post") != 0 || !thread)
+        return;
+    thread_item(s, thread);
+    if (t->has_key && json_bool(json_get(thread, "isUnread")))
+        s->items[s->count - 1].mark = 1;
+}
+
 static int load_recent(Tui *t, Screen *s)
 {
-    Json *j = get(t, "/api/v1/thread-rankings?by=latestPosts&limit=20");
+    sb_t path = {0};
+    sb_appendf(&path, "/api/v1/feed?scope=latest&limit=%d", PAGE_SIZE);
+    name_forums(&t->stack[0], &path);
+    size_t at = (size_t)s->page - 1;
+    if (at < s->ncursors && s->cursors[at]) {
+        char *cursor = urlencode(s->cursors[at]);
+        sb_appendf(&path, "&cursor=%s", cursor);
+        free(cursor);
+    }
+    Json *j = get(t, path.data);
     const Json *items = j ? list_of(t, j, "items") : NULL;
-    add_threads(t, s, items);
+    for (size_t i = 0; i < json_len(items); i++)
+        feed_item(t, s, json_at(items, i));
+    if (items)
+        keep_cursor(s, json_str(json_get(j, "nextCursor")));
+    sb_free(&path);
     json_free(j);
     return items != NULL;
 }
@@ -327,7 +383,10 @@ static int load_chat(Tui *t, Screen *s)
              s->page, PAGE_SIZE);
     s->unread = json_bool(json_get(info, "isUnread"));
     s->loaded_page = s->page;
-    int ok = fill_page(t, s, json_get(info, "title"), json_int(json_get(info, "messageCount")), path);
+    s->total = json_int(json_get(info, "messageCount"));
+    if (!s->seen || s->seen > s->total)
+        s->seen = s->total;
+    int ok = fill_page(t, s, json_get(info, "title"), s->total, path);
     json_free(info);
     return ok;
 }

@@ -17,7 +17,7 @@ long long write_send(Api *a, const char *method, const char *path, const char *j
                      sb_t *error);
 /* Id of the member with exactly that username (any case); 0 with a message in error. */
 long long write_find_user(Api *a, const char *name, sb_t *error);
-/* Appends the quote of a post as returned by GET /posts/{id}; 0 if it carries no source. */
+/* Appends the quote of a post (GET /posts/{id}) or message (GET /conversation-messages/{id}/quote); 0 if it carries no source. */
 int write_quote(sb_t *out, const Json *post);
 /* Appends server BB code without control characters other than newline and tab. */
 void write_source(sb_t *out, const char *source);
