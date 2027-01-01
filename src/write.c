@@ -1,5 +1,6 @@
 #include "write.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -141,64 +142,206 @@ void write_source(sb_t *out, const char *source)
 
 /* Quoting ----------------------------------------------------------------- */
 
+/* Sermo reads more than [QUOTE] pairs: literal tags, tag options and other closers change which
+ * closer belongs to which opener. Instead of copying all of it, an inner pair is kept only when
+ * nothing around it can make the server read it differently; every other quote tag is broken. */
 typedef struct {
-    size_t at, len;
-    int closing, paired;
+    size_t at;
+    int closing, kept;
 } Tag;
 
-/* Length of the [QUOTE...] or [/QUOTE] tag at s, 0 if there is none; *closing tells which. */
-static size_t quote_tag(const char *s, int *closing)
+/* Whether a quote tag starts at s; *closing tells which. */
+static int quote_tag(const char *s, int *closing)
 {
     *closing = strncasecmp(s, "[/QUOTE]", 8) == 0;
-    if (*closing)
-        return 8;
-    if (strncasecmp(s, "[QUOTE", 6) != 0 || (s[6] != ']' && s[6] != '='))
-        return 0;
-    size_t n = strcspn(s, "]\n");
-    return s[n] == ']' ? n + 1 : 0;
+    return *closing || (strncasecmp(s, "[QUOTE", 6) == 0 && (s[6] == ']' || s[6] == '='));
 }
 
-/* Marks each closing tag together with the nearest opener still waiting for one. */
-static void pair(Tag *tags, size_t count)
+/* An opener the server accepts for certain, with nothing odd inside its option. */
+static int sure_opener(const char *s)
 {
-    for (size_t k = 0; k < count; k++) {
-        if (!tags[k].closing)
-            continue;
-        for (size_t i = k; i-- > 0;) {
-            if (!tags[i].closing && !tags[i].paired) {
-                tags[i].paired = tags[k].paired = 1;
-                break;
-            }
-        }
+    if (s[6] == ']')
+        return 1;
+    int quoted = s[7] == '"';
+    const char *option = s + 7 + quoted;
+    size_t n = strcspn(option, quoted ? "\"[]\n" : "\"'[]\n");
+    if (n > 190) /* the server gives up at 200 */
+        return 0;
+    return quoted ? option[n] == '"' && option[n + 1] == ']' : option[n] == ']';
+}
+
+static size_t name_length(const char *s)
+{
+    size_t n = 0;
+    while ((s[n] >= 'a' && s[n] <= 'z') || (s[n] >= 'A' && s[n] <= 'Z'))
+        n++;
+    return n;
+}
+
+static int is_literal_name(const char *name, size_t n)
+{
+    static const char *const names[] = {"PLAIN", "CODE", "ICODE", "IMG", "URL", "EMAIL", "MEDIA", "ATTACH", "USER"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (strlen(names[i]) == n && strncasecmp(name, names[i], n) == 0)
+            return 1;
+    return 0;
+}
+
+/* Where the content of the literal tag "[name" ends: its first closer, or 0 without one. */
+static size_t literal_end(const char *s, size_t at, size_t n)
+{
+    for (size_t i = at + n + 1; s[i]; i++)
+        if (s[i] == '[' && s[i + 1] == '/' && strncasecmp(s + i + 2, s + at + 1, n) == 0 && s[i + n + 2] == ']')
+            return i;
+    return 0;
+}
+
+/* Where an option starting at s[from] (after '=') may end: at "] or '] if quoted, else at ]. */
+static size_t option_end(const char *s, size_t from)
+{
+    char mark = s[from] == '"' || s[from] == '\'' ? s[from] : 0;
+    size_t i = from + (mark != 0);
+    while (s[i] && s[i] != '\n' && !(mark ? s[i] == mark && s[i + 1] == ']' : s[i] == ']'))
+        i++;
+    return i;
+}
+
+/* How far the tag starting at s[at] may keep the server from seeing other tags, or 0. */
+static size_t reach_of(const char *s, size_t at)
+{
+    size_t n = s[at] == '[' ? name_length(s + at + 1) : 0;
+    char next = n ? s[at + n + 1] : '\0';
+    size_t end = 0;
+    if (next && strchr("]= ", next) && is_literal_name(s + at + 1, n))
+        end = literal_end(s, at, n);
+    if (next == '=') {
+        size_t option = option_end(s, at + n + 2);
+        end = option > end ? option : end;
+    }
+    return end;
+}
+
+/* Marks the positions where the server may not see a tag: literal content and tag options. */
+static void hide(const char *s, char *hidden, size_t len)
+{
+    for (size_t at = 0; at < len; at++) {
+        size_t end = reach_of(s, at);
+        if (end > at)
+            memset(hidden + at + 1, 1, end - at - 1);
     }
 }
 
-/* Appends source with unpaired QUOTE tags made plain text, so they cannot break out of the quote.
- * shortcut: Sermo also neutralises other unclosed tags; port that if quotes render badly. */
+/* Position of the first tag that opens name, or SIZE_MAX. */
+static size_t first_opener(const char *s, const char *name, size_t n)
+{
+    for (size_t i = 0; s[i]; i++)
+        if (s[i] == '[' && strncasecmp(s + i + 1, name, n) == 0 && s[i + n + 1] && strchr("]= ", s[i + n + 1]))
+            return i;
+    return SIZE_MAX;
+}
+
+/* For each closer of another tag, where that tag was first opened: such a closer drops a quote
+ * opened after that point. SIZE_MAX elsewhere. */
+static size_t *closer_reach(const char *s, size_t len)
+{
+    size_t *reach = xmalloc((len + 1) * sizeof *reach);
+    for (size_t i = 0; i < len; i++) {
+        reach[i] = SIZE_MAX;
+        size_t n = s[i] == '[' && s[i + 1] == '/' ? name_length(s + i + 2) : 0;
+        if (n && s[i + n + 2] == ']' && !(n == 5 && strncasecmp(s + i + 2, "QUOTE", 5) == 0))
+            reach[i] = first_opener(s, s + i + 2, n);
+    }
+    return reach;
+}
+
+static int undisturbed(const size_t *reach, size_t from, size_t to)
+{
+    for (size_t i = from; i < to; i++)
+        if (reach[i] < from)
+            return 0;
+    return 1;
+}
+
+/* Position of the first opener of rich code, or SIZE_MAX. */
+static size_t first_rich(const char *s)
+{
+    for (size_t i = 0; s[i]; i++) {
+        if (s[i] != '[')
+            continue;
+        size_t n = name_length(s + i + 1);
+        const char *option = s + i + n + 1;
+        int code = (n == 4 && strncasecmp(s + i + 1, "CODE", n) == 0) ||
+                   (n == 5 && strncasecmp(s + i + 1, "ICODE", n) == 0);
+        if (code && *option == '=' && strncasecmp(option + 1 + strspn(option + 1, "\"' "), "rich", 4) == 0)
+            return i;
+    }
+    return SIZE_MAX;
+}
+
+static size_t find_tags(const char *s, Tag **tags)
+{
+    size_t count = 0;
+    for (size_t i = 0; s[i]; i++) {
+        int closing;
+        if (!quote_tag(s + i, &closing))
+            continue;
+        *tags = xrealloc(*tags, (count + 1) * sizeof **tags);
+        (*tags)[count++] = (Tag){i, closing, 0};
+    }
+    return count;
+}
+
+/* Marks the pairs that are safe to keep. */
+static void pair(const char *s, size_t len, Tag *tags, size_t count)
+{
+    char *hidden = xmalloc(len + 1);
+    memset(hidden, 0, len + 1);
+    hide(s, hidden, len);
+    size_t *reach = closer_reach(s, len);
+    /* Inside rich code the server ignores quote openers. */
+    size_t rich = first_rich(s);
+    size_t *open = xmalloc((count + 1) * sizeof *open), depth = 0;
+    for (size_t k = 0; k < count; k++) {
+        size_t at = tags[k].at;
+        if (hidden[at])
+            continue;
+        if (!tags[k].closing) {
+            if (at < rich && sure_opener(s + at))
+                open[depth++] = k;
+        } else if (depth && undisturbed(reach, tags[open[depth - 1]].at, at)) {
+            tags[open[--depth]].kept = tags[k].kept = 1;
+        } else {
+            depth = 0;
+        }
+    }
+    free(open);
+    free(reach);
+    free(hidden);
+}
+
+/* Appends source with every quote tag outside a safe pair broken by a space after its bracket,
+ * which no reader takes for a tag, so that it cannot break out of the quote. */
 static void append_balanced(sb_t *out, const char *source)
 {
     Tag *tags = NULL;
-    size_t count = 0, done = 0;
-    for (size_t i = 0; source[i]; i++) {
-        int closing;
-        size_t n = quote_tag(source + i, &closing);
-        if (!n)
-            continue;
-        tags = xrealloc(tags, (count + 1) * sizeof *tags);
-        tags[count++] = (Tag){i, n, closing, 0};
-    }
-    pair(tags, count);
+    size_t len = strlen(source), done = 0;
+    size_t count = find_tags(source, &tags);
+    pair(source, len, tags, count);
     for (size_t i = 0; i < count; i++) {
-        if (tags[i].paired)
+        if (tags[i].kept)
             continue;
-        sb_appendn(out, source + done, tags[i].at - done);
-        sb_append(out, "[PLAIN]");
-        sb_appendn(out, source + tags[i].at, tags[i].len);
-        sb_append(out, "[/PLAIN]");
-        done = tags[i].at + tags[i].len;
+        sb_appendn(out, source + done, tags[i].at + 1 - done);
+        sb_append(out, " ");
+        done = tags[i].at + 1;
     }
     sb_append(out, source + done);
     free(tags);
+    /* A head left open on the last line would take the closing tag as its option. */
+    const char *line = strrchr(source, '\n');
+    line = line ? line : source;
+    const char *open = strrchr(line, '['), *close = strrchr(line, ']');
+    if (open && (!close || open > close))
+        sb_append(out, "\n");
 }
 
 /* The name as the quote header can hold it: no quotes, brackets or commas. */

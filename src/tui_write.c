@@ -90,7 +90,7 @@ static char *write_text(Tui *t, const char *initial, sb_t *out)
         tui_message(t, failed ? "El editor falló" : "Cancelado");
         unlink(path);
     } else if (unread || failed) {
-        keep(t, path, "el editor falló");
+        keep(t, path, unread ? "no es un archivo privado legible" : "el editor falló");
     } else {
         return path;
     }
@@ -287,6 +287,32 @@ static void show_after_delete(Tui *t, int whole_thread)
     }
 }
 
+#define EXCERPT_CHARS 24
+
+/* The first words under the selected header, so that it is clear which message goes. */
+static void append_excerpt(sb_t *out, const Screen *s)
+{
+    size_t end = s->sel + 1 < s->nposts ? s->posts[s->sel + 1].offset : s->body.len;
+    const char *start = s->body.data + s->posts[s->sel].offset;
+    const char *text = memchr(start, '\n', end - s->posts[s->sel].offset);
+    if (!text)
+        return;
+    sb_t raw = {0};
+    sb_appendn(&raw, text, end - (size_t)(text - s->body.data));
+    char *line = str_oneline(raw.data);
+    const char *shown = trim(line);
+    size_t n = 0, left = strlen(shown);
+    for (int chars = 0; n < left && chars < EXCERPT_CHARS; chars++) {
+        long wc;
+        n += utf8_next(shown + n, left - n, &wc);
+    }
+    sb_append(out, " («");
+    sb_appendn(out, shown, n);
+    sb_append(out, n < left ? "…»)" : "»)");
+    free(line);
+    sb_free(&raw);
+}
+
 void tui_delete(Tui *t)
 {
     Screen *s = tui_current(t);
@@ -304,7 +330,9 @@ void tui_delete(Tui *t)
         sb_appendf(&question, "¿Borrar #%lld de %s? s/n", post->position, post->author);
     } else {
         snprintf(path, sizeof path, "/api/v1/conversation-messages/%lld", post->id);
-        sb_appendf(&question, "¿Borrar el mensaje de %s? s/n", post->author);
+        sb_appendf(&question, "¿Borrar el mensaje de %s", post->author);
+        append_excerpt(&question, s);
+        sb_append(&question, "? s/n");
     }
     if (!confirm(t, question.data)) {
         tui_message(t, "Cancelado");

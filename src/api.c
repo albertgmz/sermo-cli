@@ -1,5 +1,6 @@
 #include "api.h"
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -86,7 +87,8 @@ long long api_pages(const Json *list, long long fallback_total, long long limit)
 long long api_thread_places(const Json *thread)
 {
     const Json *last = json_get(json_get(thread, "lastPost"), "position");
-    return json_int(json_type(last) == JSON_NUMBER ? last : json_get(thread, "replyCount")) + 1;
+    long long n = json_int(json_type(last) == JSON_NUMBER ? last : json_get(thread, "replyCount"));
+    return n < LLONG_MAX ? n + 1 : n;
 }
 
 const char *api_author(const Json *author)

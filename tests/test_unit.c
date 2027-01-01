@@ -1,14 +1,18 @@
 /* Unit tests. The HTTP cases need FCUBA_BASE_URL pointing at tests/mock_server.py. */
+#include <ctype.h>
+#include <limits.h>
 #include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "api.h"
 #include "config.h"
+#include "edit.h"
 #include "html.h"
 #include "http.h"
 #include "json.h"
@@ -484,8 +488,8 @@ static void test_write(void)
     Json *j = json_parse(post, strlen(post));
     sb_t out = {0};
     CHECK(write_quote(&out, j));
-    CHECK(strcmp(out.data, "[QUOTE=\"a b c, post: 9, member: 3\"]x[PLAIN][/quote][/PLAIN] [QUOTE]y[/QUOTE] "
-                           "[PLAIN][Quote=z][/PLAIN][/QUOTE]") == 0);
+    CHECK(strcmp(out.data, "[QUOTE=\"a b c, post: 9, member: 3\"]x[ /quote] [QUOTE]y[/QUOTE] "
+                           "[ Quote=z][/QUOTE]") == 0);
     sb_free(&out);
     json_free(j);
 
@@ -494,6 +498,203 @@ static void test_write(void)
     CHECK(write_quote(&out, j));
     CHECK(strcmp(out.data, "[QUOTE=\"post: 1\"][QUOTE=]a[/QUOTE][/QUOTE]") == 0);
     sb_free(&out);
+    json_free(j);
+}
+
+/* A small copy of how Sermo reads tags: literal tags swallow up to their closer, a head may swallow
+ * what its option holds, and a closer drops whatever was opened after the tag it closes. */
+static size_t sermo_head(const char *s, int *closing, char name[12])
+{
+    *closing = s[1] == '/';
+    size_t p = 1 + (size_t)*closing, n = 0;
+    while (n < 10 && isalpha((unsigned char)s[p + n])) {
+        name[n] = (char)toupper((unsigned char)s[p + n]);
+        n++;
+    }
+    name[n] = '\0';
+    p += n;
+    if (!n || (s[p] != ']' && (s[p] != '=' || *closing)))
+        return 0;
+    if (s[p] == ']')
+        return p + 1;
+    char mark = s[p + 1];
+    if (mark == '"' || mark == '\'') {
+        const char end[3] = {mark, ']', '\0'};
+        const char *q = strstr(s + p + 2, end);
+        return q && q < s + p + 2 + strcspn(s + p + 2, "\n") ? (size_t)(q - s) + 2 : 0;
+    }
+    size_t q = p + strcspn(s + p, "]\n");
+    return s[q] == ']' ? q + 1 : 0;
+}
+
+/* Bytes taken by a literal tag's content and closer, or 0. */
+static size_t sermo_literal(const char *s, const char *name)
+{
+    if (strcmp(name, "PLAIN") && strcmp(name, "CODE") && strcmp(name, "ICODE"))
+        return 0;
+    char closer[16];
+    size_t n = (size_t)snprintf(closer, sizeof closer, "[/%s]", name);
+    for (const char *p = s; *p; p++)
+        if (strncasecmp(p, closer, n) == 0)
+            return (size_t)(p - s) + n;
+    return 0;
+}
+
+static void sermo_close(char stack[][12], int *depth, const char *name)
+{
+    for (int i = *depth - 1; i >= 0; i--) {
+        if (strcmp(stack[i], name) == 0) {
+            *depth = i;
+            return;
+        }
+    }
+}
+
+/* Whether the first quote of text is closed by the closer at its very end, and not before. */
+static int quote_holds(const char *text)
+{
+    char stack[64][12], name[12];
+    int depth = 0, closing, rich = 0;
+    size_t len = strlen(text);
+    for (size_t i = 0; i < len;) {
+        size_t n = text[i] == '[' ? sermo_head(text + i, &closing, name) : 0;
+        if (!n) {
+            i++;
+            continue;
+        }
+        int plain = !closing && text[i + n - 2] != '=' && !memchr(text + i, '=', n);
+        size_t literal = plain ? sermo_literal(text + i + n, name) : 0;
+        rich |= !closing && !plain && strstr(name, "CODE") != NULL;
+        if (closing) {
+            sermo_close(stack, &depth, name);
+            if (!depth)
+                return i + n == len;
+        } else if (!literal && depth < 64 && !(rich && depth && strcmp(name, "QUOTE") == 0)) {
+            strcpy(stack[depth++], name);
+        }
+        i += n + literal;
+    }
+    return 0;
+}
+
+static char *quoted(const char *source)
+{
+    char *json = write_json(NULL, 0, source); /* {"body":"..."} */
+    sb_t post = {0}, out = {0};
+    sb_appendf(&post, "{\"id\":1,\"bodySource\":%.*s}", (int)strlen(json) - 9, json + 8);
+    Json *j = parse(post.data);
+    write_quote(&out, j);
+    json_free(j);
+    sb_free(&post);
+    free(json);
+    return out.data;
+}
+
+static void test_quote_breakout(void)
+{
+    static const char *const hostile[] = {
+        "hola [PLAIN][QUOTE][/PLAIN][/QUOTE] TEXTO FUERA [QUOTE]x[PLAIN][/QUOTE][/PLAIN]",
+        "[plain][quote][/Plain][/quote] fuera [quote]x[PLAIN][/quote]",
+        "[CODE][QUOTE][/CODE][/QUOTE] fuera",
+        "[ICODE][QUOTE=a][/ICODE][/QUOTE] fuera",
+        "[PLAIN][/QUOTE] fuera",
+        "[QUOTE][PLAIN][/QUOTE] fuera",
+        "[QUOTE=\"x\"]a[QUOTE]b[/QUOTE][/QUOTE][/QUOTE] fuera",
+        "[B][QUOTE][/B][/QUOTE] fuera",
+        "[SPOILER][QUOTE][/SPOILER][/QUOTE] fuera",
+        "[CODE=rich][QUOTE][/QUOTE] fuera[/CODE]",
+        "[SPOILER=\"[QUOTE]\"]a[/QUOTE] fuera",
+        "[SPOILER=[QUOTE]a[/QUOTE] fuera",
+        "[QUOTE=\"a]a[/QUOTE] fuera",
+        "[QUOTE='a]a[/QUOTE] fuera",
+        "fuera [SPOILER=",
+        "[SPOILER=abc",
+    };
+    for (size_t i = 0; i < sizeof hostile / sizeof hostile[0]; i++) {
+        char *out = quoted(hostile[i]);
+        check(quote_holds(out), hostile[i], __LINE__);
+        free(out);
+    }
+    CHECK(!quote_holds("[QUOTE]a[/QUOTE]b[/QUOTE]")); /* the helper does see a break-out */
+    static const char *const kept[] = {
+        "[QUOTE=\"bob, post: 2\"][B]a[/B][/QUOTE] b [SPOILER]c[/SPOILER]",
+        "[PLAIN]a[/PLAIN] [QUOTE]b[/QUOTE]",
+    };
+    for (size_t i = 0; i < sizeof kept / sizeof kept[0]; i++) {
+        char *out = quoted(kept[i]);
+        CHECK(strstr(out, kept[i]) != NULL && quote_holds(out));
+        free(out);
+    }
+}
+
+static int draft_refused(const char *path)
+{
+    sb_t out = {0};
+    int rc = draft_read(path, &out, BODY_MAX);
+    sb_free(&out);
+    return rc != 0;
+}
+
+static void test_drafts(void)
+{
+    char dir[] = "/tmp/fcuba-test-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    const char *old = getenv("TMPDIR");
+    char *saved = old ? xstrdup(old) : NULL;
+    setenv("TMPDIR", dir, 1);
+    char *path = draft_create("hola");
+    sb_t out = {0}, other = {0};
+    CHECK(path && !strncmp(path, dir, strlen(dir)) && mode_of(path) == 0600);
+    CHECK(draft_read(path, &out, BODY_MAX) == 0);
+    CHECK_STR(out.data, "hola");
+    sb_appendf(&other, "%s.other", path);
+
+    CHECK(chmod(path, 0644) == 0);
+    CHECK(draft_refused(path)); /* replaced by a file others can read */
+    CHECK(chmod(path, 0600) == 0);
+    CHECK(link(path, other.data) == 0);
+    CHECK(draft_refused(path)); /* a hard link to some other file */
+    CHECK(unlink(other.data) == 0 && rename(path, other.data) == 0);
+    CHECK(symlink(other.data, path) == 0);
+    CHECK(draft_refused(path));
+    CHECK(unlink(path) == 0 && mkdir(path, 0700) == 0);
+    CHECK(draft_refused(path));
+    CHECK(rmdir(path) == 0 && mkfifo(path, 0600) == 0);
+    CHECK(draft_refused(path)); /* and does not block */
+    if (geteuid() != 0)
+        CHECK(draft_refused("/etc/hostname")); /* another user's */
+    unlink(path);
+    unlink(other.data);
+    free(path);
+
+    CHECK(chmod(dir, 0777) == 0); /* anyone could swap files here */
+    path = draft_create("x");
+    CHECK(path && !strncmp(path, "/tmp/fcuba-", 11));
+    unlink(path);
+    free(path);
+    CHECK(chmod(dir, 01777) == 0);
+    path = draft_create("x");
+    CHECK(path && !strncmp(path, dir, strlen(dir)));
+    unlink(path);
+    free(path);
+
+    rmdir(dir);
+    if (saved)
+        setenv("TMPDIR", saved, 1);
+    else
+        unsetenv("TMPDIR");
+    free(saved);
+    sb_free(&out);
+    sb_free(&other);
+}
+
+static void test_thread_places(void)
+{
+    Json *j = parse("{\"lastPost\":{\"position\":9223372036854775807}}");
+    CHECK(api_thread_places(j) == LLONG_MAX);
+    json_free(j);
+    j = parse("{\"replyCount\":4}");
+    CHECK(api_thread_places(j) == 5);
     json_free(j);
 }
 
@@ -573,6 +774,9 @@ int main(void)
     test_target();
     test_invalid_utf8();
     test_write();
+    test_quote_breakout();
+    test_drafts();
+    test_thread_places();
     test_connect_share();
     test_config();
     CHECK(http_global_init() == 0);

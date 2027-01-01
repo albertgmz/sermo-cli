@@ -60,6 +60,11 @@ En la interfaz, el texto se escribe en `$VISUAL` o `$EDITOR` (si no, `nano` o `v
 Un archivo vacío o sin cambios cancela, y antes de enviar se pregunta `¿Enviar? s/n`. Si no se envía, el borrador se
 conserva y se muestra su ruta.
 
+Nota de seguridad: al citar o editar, el editor abre texto escrito por otras personas, que puede traer *modelines*.
+Desactívalos en tu editor: en Vim, `set nomodeline` en `~/.vimrc`, o `EDITOR="vim --cmd 'set nomodeline' -c 'set nomodeline'"`.
+El borrador se crea en `$TMPDIR` (en `/tmp` si cualquiera puede escribir en él sin bit *sticky*) y solo se lee si sigue
+siendo un archivo privado tuyo.
+
 ## Terminal UI keys
 
 | Key                  | Action                                                       |

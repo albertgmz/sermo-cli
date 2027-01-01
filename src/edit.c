@@ -6,14 +6,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-char *draft_create(const char *text)
+/* TMPDIR, unless anyone could swap files in it (world-writable without the sticky bit). */
+static const char *draft_dir(void)
 {
     const char *dir = getenv("TMPDIR");
+    struct stat st;
+    if (!dir || !dir[0] || stat(dir, &st) != 0 || ((st.st_mode & S_IWOTH) && !(st.st_mode & S_ISVTX)))
+        return "/tmp";
+    return dir;
+}
+
+char *draft_create(const char *text)
+{
     sb_t path = {0};
-    sb_appendf(&path, "%s/fcuba-XXXXXX", dir && dir[0] ? dir : "/tmp");
+    sb_appendf(&path, "%s/fcuba-XXXXXX", draft_dir());
     int fd = mkstemp(path.data);
     if (fd < 0) {
         sb_free(&path);
@@ -29,9 +39,25 @@ char *draft_create(const char *text)
     return NULL;
 }
 
+/* The editor, or whoever controls the directory, may have replaced the file: only a private
+ * regular file of ours with a single name is read, so that nothing else can end up being sent. */
+static FILE *open_draft(const char *path)
+{
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+        return NULL;
+    struct stat st;
+    int ours = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid() && st.st_nlink == 1 &&
+               !(st.st_mode & (S_IRWXG | S_IRWXO));
+    FILE *f = ours ? fdopen(fd, "rb") : NULL;
+    if (!f)
+        close(fd);
+    return f;
+}
+
 int draft_read(const char *path, sb_t *out, size_t max)
 {
-    FILE *f = fopen(path, "rb");
+    FILE *f = open_draft(path);
     if (!f)
         return -1;
     char block[4096];

@@ -430,7 +430,7 @@ class Tui(Terminal):
     def test_delete_post_and_thread(self):
         self.open_two_posts()
         self.press(b"n", "\x1b[7m--- #1 alice")
-        self.press(b"d", "#1 de alice? s/n")
+        self.press(b"d", "#1 de alice", "? s/n")
         self.press(b"n", "Cancelado")
         self.assertEqual(mock_server.WRITES, [])
         self.press(b"d", "s/n")
@@ -456,7 +456,7 @@ class Tui(Terminal):
         self.press(b"\r", "\x1b[7m--- alice")
         self.press(b"c", "¿Enviar? s/n")
         self.press(b"s", "Enviado")
-        self.press(b"d", "s/n")
+        self.press(b"d", "mensaje de alice", "(\xabque bola\xbb)? s/n")
         self.press(b"s", "Borrado")
         self.assertEqual(mock_server.WRITES, [
             ("POST", "/api/v1/conversations", {"title": "Saludo", "recipientIds": [5], "body": "buenas"}),
