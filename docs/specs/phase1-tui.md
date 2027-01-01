@@ -8,13 +8,11 @@ termios and BSD sockets are used). It signs in with a fcuba.net API key and read
 ## Constraints
 - C11. No libcurl, GTK, Qt, Electron or ncurses: HTTP and WebSocket (phase 2) are ours, the terminal UI is ours
   (ANSI escapes + termios).
-- TLS: vendored mbedTLS 3.6.4 under `third_party/mbedtls/` (only `include/`, `library/`, `LICENSE`; drop tests, programs,
+- TLS: vendored mbedTLS 3.6.8 under `third_party/mbedtls/` (only `include/`, `library/`, `LICENSE`; drop tests, programs,
   docs). Build the three static libraries with a custom minimal `mbedtls_config.h` (TLS 1.2 client, X.509 parse;
   disable samples, timing, net_sockets, asm if it complicates; nothing else needed). CA roots: the Mozilla bundle
-  (113 certificates) embedded as a C string, generated once from `cacert.pem` and committed. Sources to copy are
-  already downloaded on this machine: `/tmp/opencode/mbedtls.tar.bz2` (sha256
-  `ec35b18a6c593cf98c3e30db8b98ff93e8940a8c4e690e66b41dfc011d678110`) and `/tmp/opencode/cacert.pem`. No network
-  needed to build after this.
+  (113 certificates) embedded as a C string, generated once from `cacert.pem` and committed. No network is needed
+  to build.
 - HTTP/1.1 client of our own: methods GET/POST/PUT/PATCH/DELETE, Content-Length and chunked bodies, one connection
   per request (no keep-alive needed in phase 1), no redirects followed (the API has none), 20 s timeout, response cap
   8 MiB, `User-Agent: fcuba_minimal/0.1`, `Accept: application/json`. Request bodies are UTF-8 JSON or form data.
