@@ -7,7 +7,7 @@
 #include "tui.h"
 
 #define STACK_MAX 16
-#define PAGE_SIZE 20
+#define PAGE_ITEMS 20
 #define SIGN_IN_HINT "Pulsa i para entrar"
 #define NEED_KEY "Se necesita iniciar sesión. " SIGN_IN_HINT
 /* Bytes of a secret typed on the prompt line. */

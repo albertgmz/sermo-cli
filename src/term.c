@@ -107,7 +107,7 @@ void term_flush(void)
 
 int term_resized(void)
 {
-    int was = resized;
+    int was = resized != 0;
     resized = 0;
     return was;
 }

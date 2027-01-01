@@ -78,7 +78,7 @@ static int find_post(Tui *t, long long post, Place *place)
 {
     Json *j = fetch(t, "/api/v1/posts/%lld", post);
     long long thread = json_int(json_get(j, "threadId"));
-    *place = (Place){SCR_THREAD, thread, json_int(json_get(j, "position")) / PAGE_SIZE + 1, post};
+    *place = (Place){SCR_THREAD, thread, json_int(json_get(j, "position")) / PAGE_ITEMS + 1, post};
     json_free(j);
     return thread > 0;
 }
@@ -189,7 +189,7 @@ void tui_open_unread(Tui *t)
     const Item *item = &s->items[s->sel];
     Json *j = fetch(t, "/api/v1/threads/%lld/unread", item->id);
     long long post = json_int(json_get(j, "postId"));
-    long long page = json_int(json_get(j, "position")) / PAGE_SIZE + 1;
+    long long page = json_int(json_get(j, "position")) / PAGE_ITEMS + 1;
     json_free(j);
     if (post && tui_push(t, SCR_THREAD, item->id, item->name, page))
         tui_select_post(t, post);

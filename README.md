@@ -5,7 +5,8 @@ TLS is a vendored mbedTLS. No curl, no ncurses.
 
 ## Requirements
 
-- gcc or clang, make
+- Linux, FreeBSD, NetBSD or OpenBSD (it also compiles for macOS, where it has not been run)
+- gcc or clang, GNU make (`gmake` on the BSDs)
 - python3 (tests only)
 
 ## Build

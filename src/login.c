@@ -68,7 +68,7 @@ static const char *user_agent(void)
     static char text[256];
     struct utsname u = {0};
     uname(&u);
-    snprintf(text, sizeof text, "sermo-cli/" SERMO_VERSION " (%s/%s; %s)", u.sysname, u.machine, u.nodename);
+    snprintf(text, sizeof text, "sermo-cli/" SERMO_VERSION " (%.64s/%.64s; %.64s)", u.sysname, u.machine, u.nodename);
     char *system = strchr(text, '(');
     for (char *p = system; p && *p && *p != '/'; p++)
         *p = (char)tolower((unsigned char)*p);

@@ -487,7 +487,7 @@ class Terminal(unittest.TestCase):
         self.addCleanup(os.close, self.master)
         self.addCleanup(os.close, self.slave)
         self.resize(24, 80)
-        self.tty = termios.tcgetattr(self.slave)
+        self.tty = self.settings()
         self.output = b""
         self.proc = subprocess.Popen([os.path.join(BUILD, "sermo"), *command.split()], env=env, stdin=self.slave,
                                      stdout=self.slave, stderr=self.slave, start_new_session=True)
@@ -496,6 +496,12 @@ class Terminal(unittest.TestCase):
 
     def resize(self, rows, cols):
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def settings(self):
+        """The terminal's, without the mark that the kernel of NetBSD sets when a program leaves raw mode."""
+        found = termios.tcgetattr(self.slave)
+        found[3] &= ~termios.PENDIN
+        return found
 
     def read(self):
         if select.select([self.master], [], [], 0.05)[0]:
@@ -511,6 +517,8 @@ class Terminal(unittest.TestCase):
             self.read()
 
     def press(self, keys, *texts):
+        while self.read():  # some systems hand over a screen in pieces: what is left of the last one is not the answer
+            pass
         mark = len(self.output)
         os.write(self.master, keys)
         self.see(*texts, since=mark)
@@ -524,7 +532,7 @@ class Terminal(unittest.TestCase):
             pass
         self.assertEqual(self.proc.poll(), code)
         self.assertIn(b"\x1b[?25h\x1b[?1049l", self.output)
-        self.assertEqual(termios.tcgetattr(self.slave), self.tty)
+        self.assertEqual(self.settings(), self.tty)
         rest = OWN_ESCAPES.sub(b"", self.output)
         for bad in (b"\x1b", b"\x07", b"\xc2\x9b"):
             self.assertNotIn(bad, rest)
@@ -760,7 +768,7 @@ class Tui(Terminal):
             self.see("Clave API: ")
             self.proc.send_signal(number)
             self.assertEqual(self.proc.wait(10), -number)
-            self.assertEqual(termios.tcgetattr(self.slave), self.tty)
+            self.assertEqual(self.settings(), self.tty)
 
     def test_signals_restore_the_terminal(self):
         for number in (signal.SIGINT, signal.SIGTERM):
@@ -792,7 +800,7 @@ class SignIn(Terminal):
         self.assertFalse(termios.tcgetattr(self.slave)[3] & termios.ECHO)
         self.press(PASSWORD.encode() + b"\n", "Sesión iniciada como tester")
         self.assertEqual(self.proc.wait(10), 0)
-        self.assertEqual(termios.tcgetattr(self.slave), self.tty)
+        self.assertEqual(self.settings(), self.tty)
         self.assert_kept_secret()
 
     def test_signals_at_the_password_prompt_restore_echo(self):
@@ -801,7 +809,7 @@ class SignIn(Terminal):
         self.press(b"tester\n", "Contraseña: ")
         self.proc.send_signal(signal.SIGINT)
         self.assertEqual(self.proc.wait(10), -signal.SIGINT)
-        self.assertEqual(termios.tcgetattr(self.slave), self.tty)
+        self.assertEqual(self.settings(), self.tty)
 
     def test_guest_signs_in_from_the_forum_list(self):
         self.start()
@@ -1323,15 +1331,15 @@ class Everyday(Terminal):
         self.press(UP + b"\r", "Nuevo", rows, listed + " [<>]Pág [u]No leído", "Comando")
         self.quit(b"qq")
 
-    def open_long_chat(self, rows):
+    def open_long_chat(self, rows, refresh_ms="300"):
         self.fixture("/api/v1/conversations", {"items": [
             {"id": 5, "title": "Larga charla", "isUnread": True, "newestMessage": None}]})
-        self.opened(refresh_ms="300")
+        self.opened(refresh_ms=refresh_ms)
         self.press(UP * 2 + b"\r", "Larga charla")
         self.resize(rows, 80)
 
     def test_conversation_opens_at_its_first_unread_message(self):
-        self.open_long_chat(24)
+        self.open_long_chat(24, refresh_ms="")  # a poll finds it unread again: the fake server does not note the read
         self.press(b"\r", BAR + "─ alice", "página 3 de 3 · 4-20 de 20", "largo")
         self.press(b"g", "previo", "1-17 de 20")
         self.press(b"G", "final")
@@ -1876,6 +1884,10 @@ class Attachments(unittest.TestCase):
 
 
 def zombies(parent):
+    if sys.platform != "linux":
+        listed = subprocess.run(["ps", "-A", "-o", "ppid=", "-o", "stat="], capture_output=True, text=True, check=True)
+        rows = [line.split() for line in listed.stdout.splitlines()]
+        return [row for row in rows if row[0] == str(parent) and row[1].startswith("Z")]
     found = []
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
@@ -1935,9 +1947,8 @@ class TuiAttachments(Terminal):
         cache = os.path.join(self.dirs["cache"], "sermo")
         self.press(b"o", "Descargando foto.jpg (184 KB)...", "Abierto: foto.jpg")
         self.assertEqual(opened(self.env, 1)[0][:2], [[os.path.join(cache, "191937.jpg")], [True, True, True]])
-        self.assertNotEqual(opened(self.env, 1)[0][2], os.getsid(self.proc.pid))
-        if os.path.isdir("/proc"):
-            self.assertEqual(zombies(self.proc.pid), [])
+        self.assertNotEqual(opened(self.env, 1)[0][2], self.proc.pid)  # it leads its own session
+        self.assertEqual(zombies(self.proc.pid), [])
         self.press(b"n", BAR + "─ #1 alice", "Comando")
         saved = os.path.join(self.dirs["home"], "datos.zip")
         self.press(b"o", "Descargando datos.zip (2 KB)...", "Guardado en " + saved)

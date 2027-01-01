@@ -3,10 +3,18 @@ CFLAGS ?= -Os
 BUILD := build
 MBED := third_party/mbedtls
 
-STD := -std=c11 -D_XOPEN_SOURCE=700
+# The C library has to show POSIX, wcwidth and SIGWINCH. Linux needs to be asked; the BSDs show everything until they
+# are asked for a standard, which hides SIGWINCH, and NetBSD has its own name for that.
+OS := $(shell uname -s)
+STD := -std=c11
+ifeq ($(OS),NetBSD)
+STD += -D_NETBSD_SOURCE
+else ifeq ($(filter FreeBSD OpenBSD DragonFly,$(OS)),)
+STD += -D_XOPEN_SOURCE=700
+endif
 INCLUDES := -Isrc -isystem $(MBED)/include -Ithird_party -DMBEDTLS_CONFIG_FILE='"mbedtls_config.h"'
 SECTIONS := -ffunction-sections -fdata-sections
-ifeq ($(shell uname -s),Darwin)
+ifeq ($(OS),Darwin)
 STD += -D_DARWIN_C_SOURCE
 GC := -Wl,-dead_strip
 else

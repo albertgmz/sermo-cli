@@ -123,7 +123,7 @@ static void search_item(Screen *s, const Json *hit)
                           SCR_THREAD);
     const Json *post = json_get(hit, "post");
     item->post = json_int(json_get(post, "id"));
-    item->page = json_int(json_get(post, "position")) / PAGE_SIZE + 1;
+    item->page = json_int(json_get(post, "position")) / PAGE_ITEMS + 1;
 }
 
 static void alert_item(Screen *s, const Json *alert)
@@ -219,15 +219,15 @@ static int load_forums(Tui *t, Screen *s)
 static int load_threads(Tui *t, Screen *s)
 {
     char path[160];
-    snprintf(path, sizeof path, "/api/v1/nodes/%lld/threads?page=%lld&limit=%d", s->id, s->page, PAGE_SIZE);
+    snprintf(path, sizeof path, "/api/v1/nodes/%lld/threads?page=%lld&limit=%d", s->id, s->page, PAGE_ITEMS);
     Json *j = get(t, path);
     const Json *items = j ? list_of(t, j, "items") : NULL;
     if (items) {
         add_threads(t, s, json_get(j, "sticky"));
         add_threads(t, s, items);
         /* Without a total, a full page means there may be another one. */
-        long long seen = (s->page - 1) * PAGE_SIZE + (long long)json_len(items);
-        s->pages = api_pages(j, seen + (json_len(items) == PAGE_SIZE), PAGE_SIZE);
+        long long seen = (s->page - 1) * PAGE_ITEMS + (long long)json_len(items);
+        s->pages = api_pages(j, seen + (json_len(items) == PAGE_ITEMS), PAGE_ITEMS);
     }
     json_free(j);
     return items != NULL;
@@ -280,7 +280,7 @@ static void feed_item(const Tui *t, Screen *s, const Json *item)
 static int load_recent(Tui *t, Screen *s)
 {
     sb_t path = {0};
-    sb_appendf(&path, "/api/v1/feed?scope=latest&limit=%d", PAGE_SIZE);
+    sb_appendf(&path, "/api/v1/feed?scope=latest&limit=%d", PAGE_ITEMS);
     name_forums(&t->stack[0], &path);
     size_t at = (size_t)s->page - 1;
     if (at < s->ncursors && s->cursors[at]) {
@@ -303,7 +303,7 @@ static int load_search(Tui *t, Screen *s)
 {
     char *query = urlencode(s->name);
     sb_t path = {0};
-    sb_appendf(&path, "/api/v1/search?q=%s&limit=%d", query, PAGE_SIZE);
+    sb_appendf(&path, "/api/v1/search?q=%s&limit=%d", query, PAGE_ITEMS);
     int ok = load_items(t, s, path.data, search_item);
     sb_free(&path);
     free(query);
@@ -355,7 +355,7 @@ static int fill_page(Tui *t, Screen *s, const Json *title, long long total, cons
     const Json *items = j ? list_of(t, j, "items") : NULL;
     if (items) {
         s->title = str_oneline(json_str(title));
-        s->pages = api_pages(j, total, PAGE_SIZE);
+        s->pages = api_pages(j, total, PAGE_ITEMS);
         for (size_t i = 0; i < json_len(items); i++)
             add_post(s, json_at(items, i));
         /* Positions of removed posts can leave a page past the counted ones. */
@@ -379,7 +379,7 @@ static int load_thread(Tui *t, Screen *s)
     s->unread = json_bool(json_get(thread, "isUnread"));
     const Json *read = json_get(thread, "readPosition");
     s->read_position = json_type(read) == JSON_NUMBER ? json_int(read) : -1;
-    snprintf(path, sizeof path, "/api/v1/threads/%lld/posts?page=%lld&limit=%d", s->id, s->page, PAGE_SIZE);
+    snprintf(path, sizeof path, "/api/v1/threads/%lld/posts?page=%lld&limit=%d", s->id, s->page, PAGE_ITEMS);
     int ok = fill_page(t, s, json_get(thread, "title"), total, path);
     json_free(info);
     return ok;
@@ -393,7 +393,7 @@ static int load_chat(Tui *t, Screen *s)
     if (!info)
         return 0;
     snprintf(path, sizeof path, "/api/v1/conversations/%lld/messages?order=oldest&page=%lld&limit=%d", s->id,
-             s->page, PAGE_SIZE);
+             s->page, PAGE_ITEMS);
     s->unread = json_bool(json_get(info, "isUnread"));
     s->loaded_page = s->page;
     s->total = json_int(json_get(info, "messageCount"));
