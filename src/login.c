@@ -435,5 +435,9 @@ int login_key(Config *c, const char *key, char **user, sb_t *error)
     Config next = *c;
     strcpy(next.api_key, key);
     next.token[0] = '\0';
-    return finish(c, &next, user, error);
+    sigset_t old;
+    hold_signals(&old);
+    int rc = finish(c, &next, user, error);
+    sigprocmask(SIG_SETMASK, &old, NULL);
+    return rc;
 }

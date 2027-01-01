@@ -11,8 +11,8 @@ typedef struct {
     char token_server[256];
 } Config;
 
-/* 0 found, 1 absent, <0 error. SERMO_BASE_URL overrides base_url. A credential of another server is left
- * empty here and stays in the file. */
+/* 0 found, 1 absent, <0 error. SERMO_BASE_URL overrides base_url; one that does not fit is an error. A credential
+ * of another server is left empty here and stays in the file. */
 int config_load(Config *c);
 /* The credential the requests carry: the device token if there is one, else the API key, else "". */
 const char *config_credential(const Config *c);

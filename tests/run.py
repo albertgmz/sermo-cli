@@ -1009,6 +1009,29 @@ class Credentials(unittest.TestCase):
         for step in ("token", "me"):
             self.interrupt_at(step, signal.SIGINT, "--web")
 
+    def test_signal_while_a_key_replaces_a_token_waits_for_its_end(self):
+        self.sign_in()
+        mock_server.AUTH["hold"] = "end"
+        proc = self.start_login("--key", stdin="good-key\n")
+        self.assertTrue(mock_server.AUTH["held"].wait(10))
+        proc.send_signal(signal.SIGINT)
+        with self.assertRaises(subprocess.TimeoutExpired):  # the old token is not ended yet
+            proc.wait(0.5)
+        mock_server.AUTH["release"].set()
+        proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, -signal.SIGINT)
+        self.assertEqual(self.saved(), {"api_key": "good-key"})
+        self.assertEqual(mock_server.AUTH["tokens"], set())
+
+    def test_address_that_does_not_fit_is_refused(self):
+        # Ignoring it would use the default forum instead, and save the key without its server.
+        self.env["SERMO_BASE_URL"] = self.base + "/" * (256 - len(self.base))
+        for args in (("forums",), ("login", "--key")):
+            self.assertEqual(self.run_cli(*args, stdin="good-key\n"), (1, "", "No se pudo leer la configuración\n"))
+        self.assertFalse(os.path.exists(self.config))
+        self.env["SERMO_BASE_URL"] = self.env["SERMO_BASE_URL"][:-1]
+        self.login()
+
     def test_huge_interval_does_not_poll_in_a_loop(self):
         mock_server.AUTH["interval"] = 2 ** 32
         proc = self.start_login("--web")
@@ -1586,9 +1609,10 @@ SIGNATURES = (
     ("image/gif", "gif", b"GIF87a"), ("image/gif", "gif", b"GIF89a"),
     ("image/webp", "webp", b"RIFF\x24\0\0\0WEBP"), ("video/mp4", "mp4", b"\0\0\0\x20ftypisom"),
     ("video/webm", "webm", b"\x1a\x45\xdf\xa3"), ("video/quicktime", "mov", b"\0\0\0\x14ftypqt  "),
-    ("audio/mpeg", "mp3", b"ID3\x04"), ("audio/mpeg", "mp3", b"\xff\xf2"), ("audio/mpeg", "mp3", b"\xff\xf3"),
-    ("audio/mpeg", "mp3", b"\xff\xfa"), ("audio/mpeg", "mp3", b"\xff\xfb"),
-    ("audio/mp4", "m4a", b"\0\0\0\x20ftypM4A "), ("audio/ogg", "ogg", b"OggS"),
+    ("audio/mpeg", "mp3", b"ID3\x02\0"), ("audio/mpeg", "mp3", b"ID3\x03\0"), ("audio/mpeg", "mp3", b"ID3\x04\0"),
+    ("audio/mpeg", "mp3", b"\xff\xf2\x10"), ("audio/mpeg", "mp3", b"\xff\xf3\x40"),
+    ("audio/mpeg", "mp3", b"\xff\xfa\x90"), ("audio/mpeg", "mp3", b"\xff\xfb\xe0"),
+    ("audio/mp4", "m4a", b"\0\0\0\x20ftypM4A "), ("audio/ogg", "ogg", b"OggS\0"),
     ("audio/wav", "wav", b"RIFF\x24\0\0\0WAVE"), ("application/pdf", "pdf", b"%PDF-"),
 )
 # Declared as one type, but something else.
@@ -1596,7 +1620,9 @@ IMPOSTORS = (
     ("image/png", b"<!DOCTYPE html><script>alert(1)</script>"), ("image/png", b"#!/bin/sh\nrm -rf x\n"),
     ("image/png", b"MZ\x90\0\x03\0\0\0"), ("image/png", b"%!PS-Adobe-3.0\n"), ("image/png", b"PK\x03\x04" * 4),
     ("video/mp4", b"%!PSftypisom\n"), ("image/webp", b"RIFF\x24\0\0\0WAVE"), ("image/png", b"\x89PNG"),
-    ("video/quicktime", b"\0\0\0\x14fty"), ("audio/mpeg", b"\xff\xf1"), ("image/jpeg", b""),
+    ("video/quicktime", b"\0\0\0\x14fty"), ("audio/mpeg", b"\xff\xf1\x90"), ("image/jpeg", b""),
+    ("audio/mpeg", b"ID3<html>"), ("audio/mpeg", b"ID3\x05\0"), ("audio/mpeg", b"ID3\x04"), ("audio/ogg", b"OggS<html>"),
+    ("audio/mpeg", b"\xff\xfb\n<html>"), ("audio/mpeg", b"\xff\xfb\xf0"), ("audio/mpeg", b"\xff\xfb"),
 )
 
 

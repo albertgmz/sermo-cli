@@ -97,6 +97,8 @@ int config_load(Config *c)
 {
     int rc = read_file(c);
     const char *env = getenv("SERMO_BASE_URL");
+    if (env && strlen(env) >= sizeof c->base_url)
+        return -1;
     if (env && env[0])
         copy_value(c->base_url, sizeof c->base_url, env);
     else if (!c->base_url[0])

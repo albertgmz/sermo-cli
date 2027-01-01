@@ -444,6 +444,7 @@ class Handler(BaseHTTPRequestHandler):
             self.auth_post()
             return
         if self.path == "/api/v1/me/device-login/sign-out":
+            self.hold("end")
             self.device_sign_out()
             return
         if self.path.startswith("/api/"):

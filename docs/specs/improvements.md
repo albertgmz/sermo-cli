@@ -90,8 +90,9 @@ everybody else.
   `No se pudo abrir; guardado en <path>`.
 
       jpg  FF D8 FF            png   89 "PNG" 0D 0A 1A 0A      gif  "GIF87a" or "GIF89a"
-      webp "RIFF" ???? "WEBP"  wav   "RIFF" ???? "WAVE"        ogg  "OggS"
-      webm 1A 45 DF A3         pdf   "%PDF-"                   mp3  "ID3", or FF and one of F2 F3 FA FB
+      webp "RIFF" ???? "WEBP"  wav   "RIFF" ???? "WAVE"        ogg  "OggS" 00
+      webm 1A 45 DF A3         pdf   "%PDF-"                   mp3  "ID3", 02 to 04, 00
+      mp3  FF, one of F2 F3 FA FB, 10 to EF (a real bit rate)
       mp4, mov, m4a  00 00 ?? ?? "ftyp" (the size of a first box is always small)
 - Any other type, or no graphical session (`DISPLAY` and `WAYLAND_DISPLAY` both empty, except on macOS), is saved like
   `sermo attachment` and not opened: `Guardado en <path>`; in the TUI the directory is the home directory.

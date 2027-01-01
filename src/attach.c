@@ -42,10 +42,9 @@ static const struct {
     {"jpg", "\xFF\xD8\xFF", 3, 0, ""},  {"png", "\x89PNG\r\n\x1A\n", 8, 0, ""},
     {"gif", "GIF87a", 6, 0, ""},        {"gif", "GIF89a", 6, 0, ""},
     {"webp", "RIFF", 4, 8, "WEBP"},     {"wav", "RIFF", 4, 8, "WAVE"},
-    {"ogg", "OggS", 4, 0, ""},          {"webm", "\x1A\x45\xDF\xA3", 4, 0, ""},
-    {"pdf", "%PDF-", 5, 0, ""},         {"mp3", "ID3", 3, 0, ""},
-    {"mp3", "\xFF\xF2", 2, 0, ""},       {"mp3", "\xFF\xF3", 2, 0, ""},
-    {"mp3", "\xFF\xFA", 2, 0, ""},       {"mp3", "\xFF\xFB", 2, 0, ""},
+    {"ogg", "OggS\0", 5, 0, ""},        {"webm", "\x1A\x45\xDF\xA3", 4, 0, ""},
+    {"pdf", "%PDF-", 5, 0, ""},         {"mp3", "ID3\2\0", 5, 0, ""},
+    {"mp3", "ID3\3\0", 5, 0, ""},       {"mp3", "ID3\4\0", 5, 0, ""},
     {"mp4", "\0\0", 2, 4, "ftyp"},      {"mov", "\0\0", 2, 4, "ftyp"},
     {"m4a", "\0\0", 2, 4, "ftyp"},
 };
@@ -423,6 +422,13 @@ static char *cached(Api *api, const Attachment *f, sb_t *error)
     return path;
 }
 
+/* Whether the bytes are an MPEG audio frame with a real bit rate; without one a web page after them shows through. */
+static int starts_mp3_frame(const unsigned char *start, size_t got)
+{
+    return got >= 3 && start[0] == 0xFF && memchr("\xF2\xF3\xFA\xFB", start[1], 4) && start[2] >= 0x10 &&
+           start[2] < 0xF0;
+}
+
 /* Whether the file at path starts as one of extension ext does. */
 static int starts_like(const char *path, const char *ext)
 {
@@ -437,7 +443,7 @@ static int starts_like(const char *path, const char *ext)
             memcmp(start, signatures[i].head, head) == 0 && memcmp(start + at, signatures[i].tail, tail) == 0)
             return 1;
     }
-    return 0;
+    return strcmp(ext, "mp3") == 0 && starts_mp3_frame(start, got);
 }
 
 /* Takes a file that is not what its type says out of the cache and saves it like any other. */
