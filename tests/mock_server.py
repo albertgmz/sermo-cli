@@ -95,6 +95,15 @@ FIXTURES.update({
     "/api/v1/conversations/5/messages": {"total": None, "items": [post(500, 0, "viejo")]},
     "/api/v1/conversations/5/unread": {"conversationId": 5, "messageId": 541, "page": 3},
 })
+# Wide characters, a joined emoji, a combining accent, a quote, code and a header drawn by hand.
+WIDE_TITLE = "Emoji 😀 漢字 " + "ñandú 🇨🇺 " * 12
+FIXTURES.update({
+    "/api/v1/threads/17": {"thread": {"id": 17, "title": WIDE_TITLE, "replyCount": 1}},
+    "/api/v1/threads/17/posts": {"items": [
+        dict(post(1700, 0, "😀" * 90 + "</p><p>" + "漢字 " * 40 + "</p><p>👩‍👩‍👧 ❤️ cafe\u0301 fin</p>"
+                  "<blockquote>citado</blockquote><p>┌─ #5 admin ─┐"), author=dict(ALICE, username="ana😀漢")),
+        post(1701, 1, "corto")]},
+})
 PAGE2["/api/v1/threads/16/posts"] = {"items": [post(1624, 24, "ultimo")]}
 PAGE2["/api/v1/conversations/5/messages"] = {"total": None, "items": [post(520, 0, "medio")]}
 PAGE3 = {"/api/v1/conversations/5/messages": {"total": None, "items": [
@@ -102,6 +111,8 @@ PAGE3 = {"/api/v1/conversations/5/messages": {"total": None, "items": [
 SEARCHES = {
     "q=huecos&limit=20": [{"post": {"id": 1600, "position": 0, "excerpt": "x"},
                            "thread": {"id": 16, "title": "Huecos"}}],
+    "q=emoji&limit=20": [{"post": {"id": 1700, "excerpt": "😀漢字 " * 30},
+                          "thread": {"id": 17, "title": WIDE_TITLE}}],
     "q=falsa&limit=20": [{"post": {"id": 300, "excerpt": "x"}, "thread": {"id": 13, "title": "Falsa"}}],
     "q=dos&limit=20": [{"post": {"id": 140, "excerpt": "x"}, "thread": {"id": 14, "title": "Dos"}}],
     "q=lejos&limit=20": [{"post": {"id": 1521, "position": 21, "excerpt": "x"},

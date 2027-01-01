@@ -19,14 +19,16 @@ typedef struct {
     Kind opens;
     long long page, post; /* where it opens, and the post or message to select there */
     char *url;            /* target of an alert */
-    size_t mark;          /* 1 + offset of the unread mark in label; 0 if none */
+    char *detail;         /* right-hand columns, already aligned; NULL if none */
+    int mark;             /* unread */
 } Item;
 
 /* One post or message of a reading screen. */
 typedef struct {
     long long id, position;
-    size_t offset; /* of its header in the body */
+    size_t offset; /* of the empty line that stands for its header in the body */
     char *author;
+    char date[17];
 } Post;
 
 typedef struct {
@@ -41,7 +43,7 @@ typedef struct {
     size_t nposts;
     long long first_post; /* opening post of a thread */
     size_t sel, top;      /* sel: row of a list, or post of a reading screen */
-    size_t lines;         /* of a reading screen, as last drawn */
+    size_t lines;         /* of a reading screen, as last drawn, with the frames of the posts */
     int bottom;           /* whether the last line was in view */
     long long loaded_page; /* of the posts held, which lags page while another one loads */
     int unread;           /* the server says there is something new to mark read */

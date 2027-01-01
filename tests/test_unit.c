@@ -17,6 +17,7 @@
 #include "http.h"
 #include "json.h"
 #include "tui.h"
+#include "tui_frame.h"
 #include "util.h"
 #include "write.h"
 
@@ -249,6 +250,13 @@ static void test_wrap(void)
     /* A wrapped continuation must not look like a post header either. */
     check_wrap("abcdefg --- 99 x", 10, "abcdefg\n --- 99 x\n", __LINE__);
     check_wrap("abcdefghij--- 9", 10, "abcdefghij\n --- 9\n", __LINE__);
+    /* Quotes and code keep their prefix on every line, unless it would take most of the width. */
+    check_wrap("> uno dos tres", 9, "> uno dos\n> tres\n", __LINE__);
+    check_wrap("> > uno dos\nx", 8, "> > uno\n> > dos\nx\n", __LINE__);
+    check_wrap(">     ab cd", 12, ">     ab cd\n", __LINE__);
+    check_wrap("    ab cdef", 8, "    ab\n    cdef\n", __LINE__);
+    check_wrap("> > ab cd", 6, "> > ab\ncd\n", __LINE__);
+    check_wrap("> abcdefgh--- 9 x", 10, "> abcdefgh\n>  --- 9 x\n", __LINE__);
 }
 
 static void check_fit(const char *in, int cols, int pad, const char *want, int line)
@@ -267,6 +275,97 @@ static void test_fit(void)
     check_fit("a漢字", 4, 1, "a漢 ", __LINE__);
     check_fit("ñandú", 3, 0, "ñan", __LINE__);
     check_fit("a\x1b" "b\xc2\x9b" "c\xff" "d\n", 20, 0, "a?b?c?d?", __LINE__);
+}
+
+static void check_layout(int rows, int cols, int heading, Layout want, int line)
+{
+    Layout got = tui_layout(rows, cols, heading);
+    check(got.framed == want.framed && got.banner == want.banner && got.heading == want.heading &&
+              got.top == want.top && got.height == want.height && got.width == want.width,
+          "tui_layout", line);
+}
+
+static void test_layout(void)
+{
+    check_layout(24, 80, 0, (Layout){1, 1, 0, 5, 17, 78}, __LINE__);
+    check_layout(24, 80, 1, (Layout){1, 1, 1, 6, 16, 78}, __LINE__);
+    check_layout(30, 100, 0, (Layout){1, 1, 0, 5, 23, 98}, __LINE__);
+    check_layout(24, 60, 1, (Layout){1, 0, 1, 3, 19, 58}, __LINE__); /* too narrow for the banner */
+    check_layout(12, 80, 1, (Layout){1, 0, 0, 2, 8, 78}, __LINE__);  /* too short for it */
+    check_layout(9, 80, 1, (Layout){0, 0, 0, 2, 7, 80}, __LINE__);
+    check_layout(24, 30, 0, (Layout){0, 0, 0, 2, 22, 30}, __LINE__);
+    check_layout(1, 1, 0, (Layout){0, 0, 0, 2, 1, 1}, __LINE__);
+    for (int rows = 3; rows < 70; rows++) {
+        Layout l = tui_layout(rows, 80, 1);
+        CHECK(l.height >= 1 && l.top + l.height - 1 < rows);
+    }
+}
+
+/* A canvas row never goes past the terminal, whatever is put on it. */
+static void test_canvas(void)
+{
+    Canvas c = {.rows = 2, .cols = 6};
+    canvas_at(&c, 1, 3);
+    canvas_put(&c, ST_TEXT, "a\xE6\xBC\xA2\xE5\xAD\x97", 10, 1); /* the second wide character does not fit */
+    canvas_fill(&c, ST_TEXT, "=", 5);
+    CHECK_STR(c.out.data, "\x1b[1;3H\x1b[0ma\xE6\xBC\xA2 \x1b[0m");
+    sb_free(&c.out);
+    canvas_at(&c, 3, 1); /* past the last row */
+    canvas_put(&c, ST_SELECTED, "x", 5, 1);
+    CHECK_STR(c.out.data, "\x1b[0;7m");
+    sb_free(&c.out);
+    canvas_at(&c, 1, 7); /* past the last column */
+    canvas_put(&c, ST_TEXT, "x", 5, 1);
+    CHECK_STR(c.out.data, "\x1b[0m");
+    sb_free(&c.out);
+}
+
+/* Without colour every style is either plain or reverse video. */
+static void test_styles(void)
+{
+    for (int style = 0; style < ST_COUNT; style++) {
+        Canvas c = {.rows = 1, .cols = 1};
+        canvas_put(&c, (Style)style, "", 0, 0);
+        CHECK(strcmp(c.out.data, "\x1b[0m") == 0 || strcmp(c.out.data, "\x1b[0;7m") == 0);
+        sb_free(&c.out);
+    }
+}
+
+static void check_rule(int cols, const char *title, const char *info, const char *want, int line)
+{
+    Canvas c = {.rows = 1, .cols = cols};
+    canvas_rule(&c, 1, "<", ">", title, info);
+    sb_t plain = {0};
+    sb_append(&plain, "");
+    for (const char *p = c.out.data; *p; p++) {
+        if (*p == '\x1b')
+            p += strcspn(p, "HKm");
+        else
+            sb_appendn(&plain, p, 1);
+    }
+    check_str(plain.data, want, line);
+    sb_free(&plain);
+    sb_free(&c.out);
+}
+
+static void test_rule(void)
+{
+    check_rule(30, "Foros", "1/3", "<═[ Foros ]══════════[ 1/3 ]═>", __LINE__);
+    check_rule(20, "Foros", "", "<═[ Foros ]════════>", __LINE__);
+    check_rule(20, "Un título muy largo", "", "<═[ Un título mu ]═>", __LINE__);
+    check_rule(20, "漢字漢字漢字漢字", "", "<═[ 漢字漢字漢字 ]═>", __LINE__);
+    check_rule(20, "Foros", "página 1 de 2", "<═[ Foros ]════════>", __LINE__); /* no room for both */
+}
+
+static void test_compact_keys(void)
+{
+    sb_t out = {0};
+    tui_fit_keys(&out, "[?]Ayuda [<>]Pág", 16);
+    CHECK_STR(out.data, "[?]Ayuda [<>]Pág");
+    sb_free(&out);
+    tui_fit_keys(&out, "[?]Ayuda [<>]Pág", 15);
+    CHECK_STR(out.data, "[?][<>]");
+    sb_free(&out);
 }
 
 static void test_keys(void)
@@ -793,6 +892,11 @@ int main(void)
     test_body_headers();
     test_wrap();
     test_fit();
+    test_layout();
+    test_canvas();
+    test_styles();
+    test_rule();
+    test_compact_keys();
     test_keys();
     test_target();
     test_invalid_utf8();

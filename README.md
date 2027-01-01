@@ -86,7 +86,25 @@ siendo un archivo privado tuyo.
 | `e`                  | Editar el mensaje seleccionado (hilos)                       |
 | `d`                  | Borrar el seleccionado (`s/n`); si es el primero, el hilo    |
 
-La última línea muestra las teclas que sirven en la pantalla actual.
+Las teclas que sirven en la pantalla actual se ven siempre: las de moverse en el borde inferior del marco y las demás
+en la barra azul. La última línea es la de órdenes: avisos, preguntas y lo que escribes.
+
+## Aspecto
+
+La interfaz imita a las BBS de los 80 y 90: marcos dobles, 16 colores y barra de selección.
+
+    ╔═[ SERMO-CLI ]═══════════════════════[ FCUBA.NET ]═╗
+    ╠═[ Tema: Hola ]═══════[ página 1 de 1 · 1-3 de 3 ]═╣
+    ║┌─ #0 alice ─────────────────── 2026-01-02 03:04 ─┐║
+    ║│ Hola mundo                                      │║
+    ║└─────────────────────────────────────────────────┘║
+    ╚═ [↑↓]Línea [n/p]Mensaje ══════════════════════════╝
+     [?]Ayuda [r]Recargar [b]Atrás
+    Comando: █
+
+- Necesita una terminal UTF-8. Está pensada para 80x24 o más; con menos sitio desaparecen primero el logotipo, luego
+  los nombres de las columnas y, por debajo de 40 columnas o 10 filas, los marcos.
+- Con `NO_COLOR` (con cualquier valor) no se emite ningún color: quedan los marcos, y lo seleccionado va en vídeo inverso.
 
 ## Uso diario
 
@@ -100,7 +118,6 @@ La última línea muestra las teclas que sirven en la pantalla actual.
   cuenta no hay marcas y no se escribe nada.
 - La conversación abierta se actualiza sola cada 15 segundos (peticiones normales, sin WebSocket).
 - En hilos y conversaciones el título indica las líneas visibles (`12-31 de 240`) de la página actual.
-- Las cabeceras de los mensajes y las marcas van en color, salvo que `NO_COLOR` tenga algún valor.
 
 ## Tests
 
@@ -110,7 +127,7 @@ La última línea muestra las teclas que sirven en la pantalla actual.
 
 ## Footprint
 
-Measured on Linux x86-64: binary 762 KiB (780,520 bytes); resident memory of the UI on a thread screen about 4 MB
+Measured on Linux x86-64: binary 774 KiB (792,872 bytes); resident memory of the UI on a thread screen about 4 MB
 (guest, over HTTPS).
 
 ## Known limits

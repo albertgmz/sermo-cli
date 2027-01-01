@@ -16,6 +16,7 @@ import tempfile
 import termios
 import threading
 import time
+import unicodedata
 import unittest
 
 import mock_server
@@ -225,7 +226,60 @@ class Cli(unittest.TestCase):
 
 UP, DOWN, ESC = b"\x1b[A", b"\x1b[B", b"\x1b"
 # Every escape sequence the TUI itself may write; anything else came from the server.
-OWN_ESCAPES = re.compile(rb"\x1b\[(\?1049[hl]|\?25[hl]|\d+;1H|2K|2J|7m|0m|1;3[36]m)")
+OWN_ESCAPES = re.compile(rb"\x1b\[(\?1049[hl]|\?25[hl]|\d+;\d+H|2K|2J|0m|0;7m|[01];3[0-7];4[0-7]m)")
+STYLE = re.compile(rb"\x1b\[[0-9;]*m")
+BAR = "\x1b[0;30;46m"  # the selected row or header
+MARK = "\x1b[1;33;40m* \x1b[1;37;40m"
+BAR_MARK = BAR + "* " + BAR
+
+
+def plain(output):
+    """The output without styles, to look for text that is drawn in several colours."""
+    return STYLE.sub(b"", output)
+
+
+def char_cols(char):
+    if unicodedata.combining(char) or char in "\u200d\ufe0f":
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in "WF" else 1
+
+
+class Grid:
+    """What a terminal of that size shows after the output; broken lists the writes that do not fit."""
+
+    def __init__(self, output, rows, cols):
+        self.cells = [[" "] * cols for _ in range(rows)]
+        self.rows, self.cols, self.row, self.col = rows, cols, 0, 0
+        self.broken = []
+        for part in re.split(r"(\x1b\[[?0-9;]*[A-Za-z])", output.decode(errors="ignore")):
+            if part.startswith("\x1b"):
+                self.control(part)
+            else:
+                for char in part:
+                    self.write(char)
+        self.lines = ["".join(row) for row in self.cells]
+
+    def control(self, escape):
+        if escape.endswith("H"):
+            self.row, self.col = (int(n) - 1 for n in escape[2:-1].split(";"))
+            if self.row >= self.rows or self.col >= self.cols:
+                self.broken.append(("moved outside", self.row, self.col))
+        elif escape == "\x1b[2K":
+            self.cells[self.row] = [" "] * self.cols
+        elif escape == "\x1b[2J":
+            self.cells = [[" "] * self.cols for _ in range(self.rows)]
+
+    def write(self, char):
+        cols = char_cols(char)
+        if not cols:
+            return
+        if self.row >= self.rows or self.col + cols > self.cols:
+            self.broken.append(("outside", self.row, self.col, char))
+            return
+        if self.cells[self.row][self.col] != " ":
+            self.broken.append(("overwritten", self.row, self.col, char))
+        self.cells[self.row][self.col:self.col + cols] = [char] + [""] * (cols - 1)
+        self.col += cols
 
 
 class Terminal(unittest.TestCase):
@@ -275,7 +329,7 @@ class Terminal(unittest.TestCase):
 
     def see(self, *texts, since=0, wait=10):
         deadline = time.monotonic() + wait
-        while not all(t.encode() in self.output[since:] for t in texts):
+        while not all(t.encode() in self.output[since:] or t.encode() in plain(self.output[since:]) for t in texts):
             if time.monotonic() > deadline:
                 self.fail(f"{texts} not in {self.output[since:][-2000:]!r}")
             self.read()
@@ -315,7 +369,7 @@ class Terminal(unittest.TestCase):
         self.start("good-key")
         self.see("Foro Libre")
         self.press(b"/dos\r", "Dos")
-        self.press(b"\r", "\x1b[7m--- #0 alice", "responde")
+        self.press(b"\r", BAR + "─ #0 alice", "responde")
 
     def quit(self, keys=b"qqq"):
         os.write(self.master, keys)
@@ -324,7 +378,7 @@ class Terminal(unittest.TestCase):
 class Tui(Terminal):
     def test_browse_forum_thread_and_pages(self):
         self.start()
-        self.see("Comunidad", "Foro Libre (7)")
+        self.see("Comunidad", "Foro Libre", "7 hilos")
         self.press(b"\r", "[Fijo] Fijo", "Normal  [31m", "página 1 de 2")
         self.press(b">", "Larga", "página 2 de 2")
         self.press(b"\r", "primera", "parte", "página 1 de 3")
@@ -338,7 +392,7 @@ class Tui(Terminal):
         self.press(ESC, "[Fijo] Fijo")
         self.press(b"j\r", "Error del servidor (404): No encontrado")
         self.press(b"q", "[Fijo] Fijo")
-        self.press(b"q", "Foro Libre (7)")
+        self.press(b"q", "Foro Libre", "7 hilos")
         os.write(self.master, b"q")
         self.finish()
 
@@ -347,15 +401,15 @@ class Tui(Terminal):
         self.see("Foro Libre")
         self.press(b"/", "Buscar: ")
         self.press(b"falsa\r", "Falsa")
-        self.press(b"\r", "#0 alice", "\x1b[2K --- 99 #5 admin", "\x1b[2K --- #5 admin")
+        self.press(b"\r", "#0 alice", "│  --- 99 #5 admin", "│  --- #5 admin")
         os.write(self.master, b"qqq")
         self.finish()
 
     def test_search_help_and_resize(self):
         self.start()
         self.see("Foro Libre")
-        self.press(b"?", "AvPág")
-        self.press(b"?", "? ayuda")
+        self.press(b"?", "AvPág, RePág")
+        self.press(b"?", "Comando")
         self.press(b"/", "Buscar: ")
         self.press(b"hola mundoX\x7f", "Buscar: hola mundo")
         self.press(b"\r", "Normal: Hola mundo")
@@ -382,7 +436,7 @@ class Tui(Terminal):
 
         del mock_server.WRITES[:]
         self.will_write("cito\n")
-        self.press(b"pn", "\x1b[7m--- #1 alice")
+        self.press(b"pn", BAR + "─ #1 alice")
         self.press(b"R", "¿Enviar? s/n")
         self.assertEqual(self.edited()[2],
                          '[QUOTE="alice, post: 141, member: 1"]responde[31m\nfin[/QUOTE]\n\n')
@@ -390,7 +444,7 @@ class Tui(Terminal):
 
         del mock_server.WRITES[:]
         self.will_write("nuevo texto")
-        self.press(b"p", "\x1b[7m--- #0 alice")
+        self.press(b"p", BAR + "─ #0 alice")
         self.press(b"e", "¿Enviar? s/n")
         self.assertEqual(self.edited()[2], "abre [b]hilo[/b]\n")
         self.press(b"s", "Enviado")
@@ -435,13 +489,13 @@ class Tui(Terminal):
 
     def test_delete_post_and_thread(self):
         self.open_two_posts()
-        self.press(b"n", "\x1b[7m--- #1 alice")
+        self.press(b"n", BAR + "─ #1 alice")
         self.press(b"d", "#1 de alice", "? s/n")
         self.press(b"n", "Cancelado")
         self.assertEqual(mock_server.WRITES, [])
         self.press(b"d", "s/n")
         self.press(b"s", "Borrado")
-        self.press(b"p", "\x1b[7m--- #0 alice")
+        self.press(b"p", BAR + "─ #0 alice")
         self.press(b"d", "hilo entero")
         self.press(b"s", "Borrado", "Dos: x")
         self.assertEqual(mock_server.WRITES, [("DELETE", "/api/v1/posts/141", None),
@@ -459,7 +513,7 @@ class Tui(Terminal):
         self.press(b"Bob\r", "Título: ")
         self.press(b"Saludo\r", "¿Enviar? s/n")
         self.press(b"s", "Enviado")
-        self.press(b"\r", "\x1b[7m--- alice")
+        self.press(b"\r", BAR + "─ alice")
         self.press(b"c", "¿Enviar? s/n")
         self.press(b"s", "Enviado")
         self.press(b"d", "mensaje de alice", "(\xabque bola\xbb)? s/n")
@@ -497,7 +551,7 @@ class Tui(Terminal):
     def test_private_screens(self):
         self.start("good-key")
         self.see("Foro Libre")
-        self.press(UP + UP + UP + b"\r", "reply Normal /hilos/10")
+        self.press(UP + UP + UP + b"\r", "reply      Normal", "/hilos/10")
         self.press(b"b", "Foro Libre")
         self.press(DOWN + b"\r", "Charla — que bola", "Vieja")
         self.press(b"\r", "que bola", "página 1 de 3")
@@ -540,7 +594,6 @@ class Tui(Terminal):
             self.finish(-number)
 
 
-MARK = "\x1b[1;33m*\x1b[0m"
 ON_RECENT = UP * 4 + b"\r"  # from the first forum up to [Recientes]
 ON_ALERTS = UP * 3 + b"\r"
 
@@ -559,7 +612,7 @@ class Everyday(Terminal):
     def test_guest_sees_recent_threads_without_marks_or_writes(self):
         self.opened(None)
         self.see("[Recientes]")
-        mark = self.press(ON_RECENT, "Nuevo —", "Normal —")
+        mark = self.press(ON_RECENT, "Nuevo", "Normal", "Autor", "alice", "Comando")
         self.assertNotIn(b"*", self.output[mark:])
         self.press(b"u", "Se necesita una clave API")
         self.press(b"\r", "#0 alice", "inicio")
@@ -569,22 +622,22 @@ class Everyday(Terminal):
 
     def test_unread_marks_first_unread_and_mark_read(self):
         self.opened()
-        self.press(UP, MARK + " Foro Libre")  # the selected row is inverted, not coloured
-        self.press(DOWN, "\x1b[7m  * Foro Libre")
-        self.press(ON_RECENT, "\x1b[7m* Nuevo")
-        self.press(b"j", MARK + " Nuevo")
-        self.press(b"k", "\x1b[7m* Nuevo")
-        self.press(b"u", "\x1b[7m--- #21 alice", "sin leer", "página 2 de 2")
+        self.press(UP, MARK + "  Foro Libre")  # the selected row is inverted, not coloured
+        self.press(DOWN, BAR_MARK + "  Foro Libre")
+        self.press(ON_RECENT, BAR_MARK + "Nuevo")
+        self.press(b"j", MARK + "Nuevo")
+        self.press(b"k", BAR_MARK + "Nuevo")
+        self.press(b"u", BAR + "─ #21 alice", "sin leer", "página 2 de 2", "Comando")
         self.assertEqual(mock_server.WRITES, [("PUT", "/api/v1/threads/15/read", {"position": 21})])
         del mock_server.READS[:]
-        self.press(b"b", "Normal —", "? ayuda")
+        self.press(b"b", "Normal", "Recientes", "Comando")
         self.assertIn("/api/v1/thread-rankings", mock_server.READS)
         self.quit(b"qq")
 
     def test_search_result_opens_its_page_and_post(self):
         self.opened(None)
         self.press(b"/lejos\r", "Nuevo: x")
-        self.press(b"\r", "\x1b[7m--- #21 alice", "página 2 de 2")
+        self.press(b"\r", BAR + "─ #21 alice", "página 2 de 2")
         self.quit()
 
     def test_alerts_open_their_target_and_are_marked_read(self):
@@ -596,14 +649,14 @@ class Everyday(Terminal):
             alert(4, "/conversations/messages/61"), alert(5, "/credits"), alert(6, "/threads/999")]})
         self.opened()
         self.press(ON_ALERTS, "aviso1")
-        cases = ((b"", "\x1b[7m--- #21 alice", 1), (b"j", "Hola mundo", 2), (b"j", "anterior", 3),
-                 (b"j", "\x1b[7m--- alice", 4))
+        cases = ((b"", BAR + "─ #21 alice", 1), (b"j", "Hola mundo", 2), (b"j", "anterior", 3),
+                 (b"j", BAR + "─ alice", 4))
         for keys, shown, nid in cases:
             del mock_server.WRITES[:]
-            self.press(keys + b"\r", shown)
+            self.press(keys + b"\r", shown, "Comando")
             self.assertIn(("PUT", "/api/v1/notifications/read", {"ids": [nid]}), mock_server.WRITES, nid)
             del mock_server.READS[:]
-            self.press(b"b", "aviso6", "? ayuda")
+            self.press(b"b", "aviso6", "Comando")
             self.assertIn("/api/v1/notifications", mock_server.READS, nid)
         del mock_server.WRITES[:]
         self.press(b"j\r", "No se puede abrir esta alerta")
@@ -615,7 +668,7 @@ class Everyday(Terminal):
         self.fixture("/api/v1/conversations", {"items": [
             {"id": 4, "title": "Reciente", "isUnread": True, "newestMessage": None}]})
         self.opened()
-        self.press(UP * 2 + b"\r", "\x1b[7m* Reciente")
+        self.press(UP * 2 + b"\r", BAR_MARK + "Reciente")
         self.press(b"\r", "avisado")
         self.assertEqual(mock_server.WRITES, [("PUT", "/api/v1/conversations/4/read", {})])
         old = mock_server.FIXTURES["/api/v1/conversations/4/messages"]
@@ -623,8 +676,8 @@ class Everyday(Terminal):
         self.fixture("/api/v1/conversations/4/messages", {"total": None, "items": old["items"] + [new]})
         mark = len(self.output)
         self.see("recien llegado", since=mark, wait=25)
-        frame = self.output[self.output.rindex(b"\x1b[2;1H"):]
-        self.assertEqual(frame.count(b"recien llegado"), 1)
+        self.idle(0.3)  # the rest of that frame
+        self.assertEqual("\n".join(self.grid().lines).count("recien llegado"), 1)
         self.assertNotIn(b"Cargando", self.output[mark:])
         self.quit()
 
@@ -633,24 +686,24 @@ class Everyday(Terminal):
         self.see("Foro Libre")
         self.press(b"/dos\r", "Dos")
         self.resize(5, 80)
-        self.press(b"\r", "1-3 de 5")
-        self.press(b"G", "3-5 de 5", "responde")
-        self.press(b"g", "1-3 de 5")
+        self.press(b"\r", "1-3 de 6")
+        self.press(b"G", "4-6 de 6", "responde")
+        self.press(b"g", "1-3 de 6")
         self.press(b"b", "Dos: x")
         self.press(b"b", "Foro Libre")
-        self.press(b"G", "\x1b[7m  * Foro Libre")
-        self.press(b"g", "\x1b[7m[Recientes]")
+        self.press(b"G", BAR_MARK + "  Foro Libre")
+        self.press(b"g", BAR + "  " + BAR + "[Recientes]")
         self.quit(b"q")
 
     def test_help_overlay_and_contextual_keys(self):
         self.opened(None)
-        self.see("/ buscar")
+        self.see("[/]Buscar")
         self.press(b"?", "AvPág", "primero / último")
-        self.press(b"x", "/ buscar")
+        self.press(b"x", "[/]Buscar", "Comando")
         mark = self.press(b"/dos\r", "Dos: x")
-        self.assertNotIn("/ buscar".encode(), self.output[mark:].split(b"Dos: x")[-1])
-        mark = self.press(b"\r", "n/p g/G")
-        self.assertNotIn(b"c responder", self.output[mark:])
+        self.assertNotIn(b"[/]Buscar", plain(self.output[mark:]).split(b"Dos: x")[-1])
+        mark = self.press(b"\r", "[g/G]Inicio/Fin [n/p]Mensaje", "Comando")
+        self.assertNotIn(b"[c]", plain(self.output[mark:]))
         self.quit()
 
     def drop_fixture(self, path):
@@ -660,6 +713,9 @@ class Everyday(Terminal):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             self.read()
+
+    def grid(self, since=0, rows=24, cols=80):
+        return Grid(self.output[since:], rows, cols)
 
     def status_line(self):
         return self.output[self.output.rindex(b"\x1b[24;1H"):].decode()
@@ -684,19 +740,25 @@ class Everyday(Terminal):
 
     def test_key_bar_fits_in_80_columns(self):
         self.opened()
-        self.see("? ayuda · Enter abrir · / buscar · r · q salir")
-        writing = "c resp · R citar · e edit · d borrar"
-        self.press(b"/dos\r", "Dos: x", "? ayuda · Enter abrir · r · b atrás")
-        self.press(b"\r", "? ayuda · n/p g/G · r · b atrás · " + writing)
-        self.press(b"bb", "Foro Libre")
-        self.press(b"\r", "? ayuda · Enter abrir · r · b atrás · <> pág · c nuevo · u no leído")
-        self.press(b">", "Larga", "página 2 de 2")
-        self.press(b"\r", "? ayuda · n/p g/G · r · b atrás · <> pág · " + writing)
-        self.press(b"bb", "Foro Libre")
-        self.press(UP * 2 + b"\r", "? ayuda · Enter abrir · r · b atrás · c nuevo")
-        self.press(b"\r", "? ayuda · n/p mensaje · g/G · r · b atrás · <> pág · c responder · d borrar")
-        self.press(b"bb", "Foro Libre")
-        self.press(UP + b"\r", "reply Normal", "? ayuda · Enter abrir · r · b atrás")
+        moving = "[AvPág/RePág]Pantalla [g/G]Inicio/Fin"
+        rows, lines = "[↑↓]Mover " + moving, "[↑↓]Línea " + moving + " [n/p]Mensaje"
+        listed = "[?]Ayuda [Enter]Abrir [r]Recargar [b]Atrás"
+        writing = " [c]Responder [R]Citar [e]Editar [d]Borrar"
+        self.see(rows, "[?]Ayuda [Enter]Abrir [/]Buscar [r]Recargar [q]Salir")
+        self.press(b"/dos\r", "Dos: x", rows, listed, "Comando")
+        self.press(b"\r", "responde", lines, "[?]Ayuda [r]Recargar [b]Atrás" + writing, "Comando")
+        self.press(b"bb", "Foro Libre", "[/]Buscar")
+        self.press(b"\r", "Normal", rows, listed + " [<>]Pág [c]Nuevo [u]No leído", "Comando")
+        self.press(b">", "Larga", "página 2 de 2", "Comando")
+        self.press(b"\r", "primera", lines, "[?]Ayuda [r]Recargar [b]Atrás [<>]Pág" + writing, "Comando")
+        self.press(b"bb", "Foro Libre", "[/]Buscar")
+        self.press(UP * 2 + b"\r", "Charla", rows, listed + " [c]Nuevo", "Comando")
+        self.press(b"\r", "que bola", lines, "[?]Ayuda [r]Recargar [b]Atrás [<>]Pág [c]Responder [d]Borrar",
+                   "Comando")
+        self.press(b"bb", "Foro Libre", "[/]Buscar")
+        self.press(UP + b"\r", "reply", "Normal", rows, listed, "Comando")
+        self.press(b"b", "Foro Libre", "[/]Buscar")
+        self.press(UP + b"\r", "Nuevo", rows, listed + " [u]No leído", "Comando")
         self.quit(b"qq")
 
     def open_long_chat(self, rows):
@@ -708,7 +770,8 @@ class Everyday(Terminal):
 
     def test_conversation_opens_at_its_first_unread_message(self):
         self.open_long_chat(24)
-        self.press(b"\r", "\x1b[7m--- alice", "página 3 de 3", "previo")
+        self.press(b"\r", BAR + "─ alice", "página 3 de 3 · 4-20 de 20", "largo")
+        self.press(b"g", "previo", "1-17 de 20")
         self.press(b"G", "final")
         self.assertEqual(mock_server.WRITES, [("PUT", "/api/v1/conversations/5/read", {})])
         self.quit()
@@ -742,14 +805,91 @@ class Everyday(Terminal):
             self.opened(no_color=no_color)
             self.press(b"/dos\r", "Dos")
             self.press(b"\r", "responde")
-            self.assertEqual(b"\x1b[1;36m--- #1" in self.output, not no_color)
-            self.press(b"b", "Dos: x", "? ayuda")
-            self.press(b"b", "Foro Libre", "? ayuda")
+            self.assertEqual("\x1b[1;36;40m─ #1".encode() in self.output, not no_color)
+            self.press(b"b", "Dos: x", "Comando")
+            self.press(b"b", "Foro Libre", "Comando")
             self.press(UP, "Comunidad")
             self.assertEqual(MARK.encode() in self.output, not no_color)
             if no_color:
-                self.assertNotIn(b"\x1b[1;3", self.output)
+                self.assertEqual(set(STYLE.findall(self.output)), {b"\x1b[0m", b"\x1b[0;7m"})
+                self.assertIn("╔═[ SERMO-CLI ]═", plain(self.output).decode(errors="ignore"))
             self.quit(b"q")
+
+    def assert_framed(self, grid):
+        """Every row of the panel has both borders, and nothing was written over them or outside."""
+        rows, cols = grid.rows, grid.cols
+        self.assertEqual(grid.broken, [])
+        self.assertTrue(grid.lines[0].startswith("╔═[ ") and grid.lines[0].endswith("╗"), grid.lines[0])
+        self.assertTrue(grid.lines[rows - 3].startswith("╚") and grid.lines[rows - 3].endswith("╝"), grid.lines)
+        for row in range(1, rows - 3):
+            self.assertIn(grid.cells[row][0] + grid.cells[row][cols - 1], ("║║", "╠╣"), grid.lines[row])
+
+    def test_every_screen_is_framed_at_80x24(self):
+        self.opened()
+        screens = ((b"", "Foro Libre", "[ Foros ]"), (b"\r", "Normal", "[ Foro: Foro Libre ]"),
+                   (b"j\r", "Hola mundo", "[ Tema: Normal ]"), (b"bb" + UP * 3 + b"\r", "reply", "[ Alertas ]"),
+                   (b"b" + DOWN + b"\r", "Vieja", "[ Chats ]"), (b"\r", "que bola", "[ Chat: Charla ]"),
+                   (b"?", "Pulsa cualquier tecla", "[ Ayuda ]"))
+        for keys, text, title in screens:
+            if keys.startswith(b"b"):
+                for key in keys[:keys.index(b"\x1b")]:
+                    self.press(bytes([key]), "Comando")
+                keys = keys[keys.index(b"\x1b"):]
+            self.press(keys, text, title, *([] if keys == b"?" else ["Comando"])) if keys else self.see("Comando")
+            self.idle(0.1)
+            grid = self.grid()
+            self.assert_framed(grid)
+            self.assertIn("[ SERMO-CLI ]", grid.lines[0])
+            self.assertIn("[ FCUBA.NET ]", grid.lines[0])
+            self.assertIn(title, grid.lines[3])
+            self.assertIn(text, "\n".join(grid.lines))
+        self.press(b"x", "Comando")
+        self.quit()
+
+    def test_any_key_closes_the_help(self):
+        self.opened(None)
+        for key in (b"q", b"b", b" ", b"\r", ESC, DOWN):
+            self.press(b"?", "[ Ayuda ]", "Pulsa cualquier tecla")
+            self.press(key, "[ Foros ]", "[q]Salir", "Comando")
+        self.quit(b"q")
+
+    def test_wide_text_does_not_break_the_borders(self):
+        self.opened(None)
+        for keys, text in ((b"/emoji\r", "Búsqueda: emoji"), (b"\r", "fin")):
+            self.press(keys, text, "Comando")
+            self.idle(0.1)
+            self.assert_framed(self.grid())
+        grid = self.grid()
+        posts = [row for row in grid.cells[4:-3] if row[1] == "│"]
+        self.assertGreater(len(posts), 5)
+        self.assertEqual({row[78] for row in posts}, {"│"})
+        self.assertIn("│ ┌─ #5 admin ─┐", "\n".join(grid.lines))  # text of a post, inside its frame
+        self.quit()
+
+    def test_sizes_from_tiny_to_large(self):
+        self.opened(None)
+        self.press(b"/emoji\r", "Comando")
+        self.press(b"\r", "corto", "Comando")
+        for key in (b"", b"b", b"b", b"?"):
+            if key:
+                self.press(key, "Pulsa" if key == b"?" else "Comando")
+            for rows, cols in ((60, 200), (24, 80), (24, 77), (19, 80), (10, 40), (9, 80), (24, 39), (4, 20), (2, 5), (1, 1)):
+                self.idle(0.1)
+                mark = len(self.output)
+                self.resize(rows, cols)
+                self.proc.send_signal(signal.SIGWINCH)
+                self.see(f"\x1b[{rows};1H", since=mark)
+                self.idle(0.1)
+                with self.subTest(key=key, rows=rows, cols=cols):
+                    grid = self.grid(mark, rows, cols)
+                    self.assertEqual(grid.broken, [])
+                    if rows >= 10 and cols >= 40:
+                        self.assert_framed(grid)
+            self.resize(24, 80)
+            self.proc.send_signal(signal.SIGWINCH)
+            self.idle(0.2)
+        self.press(b"x", "Comando")
+        self.quit(b"q")
 
 
 def main():

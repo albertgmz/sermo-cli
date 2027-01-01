@@ -76,17 +76,33 @@ static size_t wrap_point(const char *s, size_t len, int width, size_t *next)
     return cut;
 }
 
+/* Bytes of the quote marks and code indentation that every line of a wrapped line repeats. */
+static size_t hanging_prefix(const char *s, size_t len, int width)
+{
+    size_t n = 0;
+    while (n + 2 <= len && memcmp(s + n, "> ", 2) == 0)
+        n += 2;
+    if (n + 4 <= len && memcmp(s + n, "    ", 4) == 0)
+        n += 4;
+    return 2 * n <= (size_t)width ? n : 0;
+}
+
 static void wrap_line(const char *s, size_t len, int width, sb_t *out)
 {
+    const char *prefix = s;
+    size_t hang = hanging_prefix(s, len, width);
     int continued = 0;
+    s += hang;
+    len -= hang;
     do {
         /* A continuation must not pass for a post header either. */
         int guard = continued && looks_like_header(s, len);
+        sb_appendn(out, prefix, hang);
         if (guard)
             sb_append(out, " ");
         continued = 1;
         size_t next;
-        size_t cut = wrap_point(s, len, width - guard, &next);
+        size_t cut = wrap_point(s, len, width - guard - (int)hang, &next);
         sb_appendn(out, s, cut);
         sb_append(out, "\n");
         s += next;

@@ -14,6 +14,7 @@ void tui_content_free(Screen *s)
         free(s->items[i].label);
         free(s->items[i].name);
         free(s->items[i].url);
+        free(s->items[i].detail);
     }
     free(s->items);
     for (size_t i = 0; i < s->nposts; i++)
@@ -36,17 +37,6 @@ static Item *add_item(Screen *s, char *label, const char *name, long long id, Ki
     return &s->items[s->count++];
 }
 
-/* Puts the unread mark after the indentation of a row. */
-static void mark_item(Item *item)
-{
-    size_t indent = strspn(item->label, " ");
-    sb_t label = {0};
-    sb_appendf(&label, "%.*s* %s", (int)indent, item->label, item->label + indent);
-    free(item->label);
-    item->label = label.data;
-    item->mark = indent + 1;
-}
-
 static void add_raw(sb_t *sb, const char *text)
 {
     char *line = str_oneline(text);
@@ -57,13 +47,6 @@ static void add_raw(sb_t *sb, const char *text)
 static void add_text(sb_t *sb, const Json *j)
 {
     add_raw(sb, json_str(j));
-}
-
-static void add_date(sb_t *sb, const Json *j)
-{
-    char date[17];
-    format_date(json_str(j), date);
-    sb_append(sb, date);
 }
 
 /* Loading ----------------------------------------------------------------- */
@@ -90,10 +73,33 @@ static void forum_item(Screen *s, const Json *node)
     sb_t label = {0};
     sb_appendf(&label, "%*s", (int)(json_int(json_get(node, "depth")) % 8) * 2, "");
     add_text(&label, json_get(node, "title"));
+    Item *item = add_item(s, label.data, json_str(json_get(node, "title")), json_int(json_get(node, "id")),
+                          category ? SCR_NONE : SCR_THREADS);
+    sb_t detail = {0};
     if (!category)
-        sb_appendf(&label, " (%lld)", json_int(json_get(node, "threadCount")));
-    add_item(s, label.data, json_str(json_get(node, "title")), json_int(json_get(node, "id")),
-             category ? SCR_NONE : SCR_THREADS);
+        sb_appendf(&detail, "%6lld hilos ", json_int(json_get(node, "threadCount")));
+    item->detail = detail.data;
+}
+
+/* Text in exactly cols columns. */
+static void add_column(sb_t *sb, const char *text, int cols)
+{
+    char *line = str_oneline(text);
+    tui_fit(sb, line, cols, 1);
+    free(line);
+}
+
+/* Author, replies and date, under the names that draw_heading gives them. The time comes last, so that it can be left out. */
+static char *thread_columns(const Json *thread)
+{
+    const Json *date = json_get(thread, "bumpedAt");
+    char when[17];
+    sb_t out = {0};
+    /* The live API leaves bumpedAt null on most threads. */
+    format_date(json_str(json_str(date) ? date : json_get(json_get(thread, "lastPost"), "postedAt")), when);
+    add_column(&out, api_author(json_get(thread, "author")), 12);
+    sb_appendf(&out, " %5lld  %-16s ", json_int(json_get(thread, "replyCount")), when);
+    return out.data;
 }
 
 static void thread_item(Screen *s, const Json *thread)
@@ -101,13 +107,8 @@ static void thread_item(Screen *s, const Json *thread)
     sb_t label = {0};
     sb_append(&label, json_bool(json_get(thread, "isSticky")) ? "[Fijo] " : "");
     add_text(&label, json_get(thread, "title"));
-    sb_append(&label, " — ");
-    add_raw(&label, api_author(json_get(thread, "author")));
-    sb_appendf(&label, " · %lld resp. · ", json_int(json_get(thread, "replyCount")));
-    const Json *date = json_get(thread, "bumpedAt");
-    /* The live API leaves bumpedAt null on most threads. */
-    add_date(&label, json_str(date) ? date : json_get(json_get(thread, "lastPost"), "postedAt"));
-    add_item(s, label.data, json_str(json_get(thread, "title")), json_int(json_get(thread, "id")), SCR_THREAD);
+    add_item(s, label.data, json_str(json_get(thread, "title")), json_int(json_get(thread, "id")), SCR_THREAD)
+        ->detail = thread_columns(thread);
 }
 
 static void search_item(Screen *s, const Json *hit)
@@ -126,30 +127,28 @@ static void search_item(Screen *s, const Json *hit)
 
 static void alert_item(Screen *s, const Json *alert)
 {
-    sb_t label = {0};
-    sb_append(&label, json_bool(json_get(alert, "read")) ? "  " : "* ");
-    add_text(&label, json_get(alert, "type"));
+    sb_t label = {0}, detail = {0};
+    add_column(&label, json_str(json_get(alert, "type")), 10);
     sb_append(&label, " ");
     add_text(&label, json_get(alert, "contentTitle"));
-    sb_append(&label, " ");
-    add_text(&label, json_get(alert, "url"));
     Item *item = add_item(s, label.data, json_str(json_get(alert, "contentTitle")),
                           json_int(json_get(alert, "id")), SCR_NONE);
     item->url = str_oneline(json_str(json_get(alert, "url")));
+    add_column(&detail, item->url, 30);
+    item->detail = detail.data;
     item->post = json_int(json_get(json_get(alert, "data"), "postId"));
-    item->mark = json_bool(json_get(alert, "read")) ? 0 : 1;
+    item->mark = !json_bool(json_get(alert, "read"));
 }
 
 static void chat_item(Screen *s, const Json *chat)
 {
     sb_t label = {0};
-    sb_append(&label, json_bool(json_get(chat, "isUnread")) ? "* " : "  ");
     add_text(&label, json_get(chat, "title"));
     sb_append(&label, " — ");
     add_text(&label, api_chat_excerpt(chat));
     Item *item = add_item(s, label.data, json_str(json_get(chat, "title")), json_int(json_get(chat, "id")),
                           SCR_CHAT);
-    item->mark = json_bool(json_get(chat, "isUnread")) ? 1 : 0;
+    item->mark = json_bool(json_get(chat, "isUnread"));
 }
 
 static void add_each(Screen *s, const Json *list, void (*add)(Screen *, const Json *))
@@ -173,7 +172,7 @@ static void mark_threads(const Tui *t, Screen *s, size_t first, const Json *list
 {
     for (size_t i = 0; t->has_key && i < json_len(list); i++)
         if (json_bool(json_get(json_at(list, i), "isUnread")))
-            mark_item(&s->items[first + i]);
+            s->items[first + i].mark = 1;
 }
 
 static void add_threads(const Tui *t, Screen *s, const Json *list)
@@ -200,7 +199,7 @@ static void mark_forums(const Tui *t, Screen *s)
     Json *j = api_get_json(t->api, "/api/v1/nodes/unread", &ignored);
     for (size_t i = 0; i < s->count; i++)
         if (s->items[i].opens == SCR_THREADS && has_id(json_get(j, "nodeIds"), s->items[i].id))
-            mark_item(&s->items[i]);
+            s->items[i].mark = 1;
     json_free(j);
     sb_free(&ignored);
 }
@@ -263,23 +262,20 @@ static int load_chats(Tui *t, Screen *s)
     return load_items(t, s, "/api/v1/conversations?limit=20", chat_item);
 }
 
+/* In the body a post is an empty line for its header, its text and an empty line for the end of its frame. */
 static void add_post(Screen *s, const Json *post)
 {
     sb_t *body = &s->body;
-    int numbered = s->kind == SCR_THREAD;
-    sb_append(body, body->len ? "\n\n" : "");
+    sb_append(body, body->len ? "\n" : "");
     s->posts = xrealloc(s->posts, (s->nposts + 1) * sizeof *s->posts);
-    s->posts[s->nposts++] = (Post){json_int(json_get(post, "id")), json_int(json_get(post, "position")),
-                                   body->len, str_oneline(api_author(json_get(post, "author")))};
-    sb_append(body, "--- ");
-    if (numbered)
-        sb_appendf(body, "#%lld ", json_int(json_get(post, "position")));
-    add_raw(body, api_author(json_get(post, "author")));
-    sb_append(body, " ");
-    add_date(body, json_get(post, "createdAt"));
+    Post *added = &s->posts[s->nposts++];
+    *added = (Post){.id = json_int(json_get(post, "id")), .position = json_int(json_get(post, "position")),
+                    .offset = body->len, .author = str_oneline(api_author(json_get(post, "author")))};
+    format_date(json_str(json_get(post, "createdAt")), added->date);
     sb_append(body, "\n");
     char *text = html_to_text(json_str(json_get(post, "bodyHtml")));
     sb_append_body(body, text);
+    sb_append(body, "\n");
     free(text);
 }
 
