@@ -155,7 +155,7 @@ La interfaz imita a las BBS de los 80 y 90: marcos dobles, 16 colores y barra de
 
 ## Footprint
 
-Measured on Linux x86-64: binary 790 KiB (809,256 bytes); resident memory of the UI on a thread screen about 4 MB
+Measured on Linux x86-64: binary 802 KiB (821,544 bytes); resident memory of the UI on a thread screen about 4 MB
 (guest, over HTTPS).
 
 ## Known limits
