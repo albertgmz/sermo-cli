@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "api.h"
@@ -119,6 +120,71 @@ static void test_html(void)
     }
 }
 
+/* head, then unit repeated n times, then tail (malloc'd). */
+static char *repeated(const char *head, const char *unit, int n, const char *tail)
+{
+    sb_t out = {0};
+    sb_append(&out, head);
+    for (int i = 0; i < n; i++)
+        sb_append(&out, unit);
+    sb_append(&out, tail);
+    return out.data;
+}
+
+/* Renders html (freeing it) and fails if that takes a second of CPU. */
+static char *render_fast(char *html, int line)
+{
+    clock_t start = clock();
+    char *text = html_to_text(html);
+    check(clock() - start < CLOCKS_PER_SEC, "renders in under a second", line);
+    free(html);
+    return text;
+}
+
+static void test_html_limits(void)
+{
+    static const char mark[] = "\n[texto recortado]";
+    char *deep = repeated("", "<blockquote>", 20, "x");
+    char *want = repeated("", "> ", 16, "x");
+    char *text = render_fast(deep, __LINE__);
+    CHECK_STR(text, want);
+    free(want);
+    free(text);
+
+    char *pre = repeated("", "\n", 100000, "x");
+    char *nested = repeated("", "<blockquote>", 5000, "<pre>a");
+    char *bomb = repeated(nested, pre, 1, "");
+    free(nested);
+    free(pre);
+    text = render_fast(bomb, __LINE__);
+    size_t len = strlen(text);
+    CHECK(len <= 1024 * 1024 + sizeof mark);
+    CHECK(len > sizeof mark && strcmp(text + len - (sizeof mark - 1), mark) == 0);
+    free(text);
+
+    /* The cut never splits a character: "a" plus two-byte characters puts the limit inside one. */
+    text = render_fast(repeated("a", "\xc3\xb1", 600000, ""), __LINE__);
+    len = strlen(text);
+    CHECK(len == 1024 * 1024 - 1 + sizeof mark - 1);
+    CHECK(strstr(text, "\xc3\n") == NULL);
+    free(text);
+
+    text = render_fast(repeated("", "<code>x", 200000, ""), __LINE__);
+    CHECK(strlen(text) == 200000);
+    free(text);
+    text = render_fast(repeated("", "<code>x", 200000, "</code>"), __LINE__);
+    CHECK(strlen(text) == 200000);
+    free(text);
+}
+
+static void test_body_headers(void)
+{
+    sb_t out = {0};
+    sb_append_body(&out, "--- #5 admin\nok\n--- 99 #5 admin\n---no\na --- b");
+    CHECK_STR(out.data, " --- #5 admin\nok\n --- 99 #5 admin\n---no\na --- b");
+    sb_free(&out);
+}
+
 static void test_util(void)
 {
     char *enc = urlencode("a b&c=ñ~-._/");
@@ -168,6 +234,9 @@ static void test_wrap(void)
     check_wrap("漢字漢字", 5, "漢字\n漢字\n", __LINE__);
     check_wrap("漢", 1, "漢\n", __LINE__);
     check_wrap("", 10, "\n", __LINE__);
+    /* A wrapped continuation must not look like a post header either. */
+    check_wrap("abcdefg --- 99 x", 10, "abcdefg\n --- 99 x\n", __LINE__);
+    check_wrap("abcdefghij--- 9", 10, "abcdefghij\n --- 9\n", __LINE__);
 }
 
 static void check_fit(const char *in, int cols, int pad, const char *want, int line)
@@ -334,6 +403,27 @@ static void test_http_errors(void)
     CHECK(get("/test/json", "bad\r\nX-Injected: 1", &r) < 0);
 }
 
+static void test_http_cleartext_key(void)
+{
+    static const char refusal[] = "No se envía la clave por http:// sin cifrar; usa https://";
+    static const char *const remote[] = {"http://example.invalid/", "http://192.0.2.1/", "http://0.0.0.0:1/",
+                                         "http://127.0.0.1.example.invalid/", "http://127.0.0.1@example.invalid/",
+                                         "http://[2001:db8::1]/"};
+    for (size_t i = 0; i < sizeof remote / sizeof remote[0]; i++) {
+        HttpResponse r = {0};
+        check(get(remote[i], "good-key", &r) < 0, remote[i], __LINE__);
+        CHECK_STR(http_last_error(), refusal);
+    }
+    /* Loopback may carry the key: these reach the connection and fail there. */
+    static const char *const local[] = {"http://127.0.0.1:1/", "http://127.9.8.7:1/", "http://LocalHost:1/",
+                                        "http://[::1]:1/"};
+    for (size_t i = 0; i < sizeof local / sizeof local[0]; i++) {
+        HttpResponse r = {0};
+        check(get(local[i], "good-key", &r) < 0, local[i], __LINE__);
+        check(strstr(http_last_error(), "no se pudo conectar") != NULL, local[i], __LINE__);
+    }
+}
+
 static void test_api(void)
 {
     Config c = {.api_key = "good-key"};
@@ -414,6 +504,8 @@ int main(void)
     test_json_invalid();
     test_html();
     test_util();
+    test_html_limits();
+    test_body_headers();
     test_wrap();
     test_fit();
     test_keys();
@@ -427,6 +519,7 @@ int main(void)
         test_http_errors();
         test_api();
         test_http_targets();
+        test_http_cleartext_key();
     } else {
         check(0, "FCUBA_BASE_URL not set; run through make test", __LINE__);
     }

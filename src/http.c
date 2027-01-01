@@ -1,5 +1,6 @@
 #include "http.h"
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -119,21 +120,43 @@ static int has_control_or_space(const char *s)
     return 0;
 }
 
+/* Finds the host, bracketed if it is an IPv6 literal, and returns what follows it (NULL if unclosed). */
+static const char *split_host(const char *s, const char **host, size_t *len)
+{
+    int bracket = *s == '[';
+    *host = s + bracket;
+    *len = strcspn(*host, bracket ? "]" : ":");
+    const char *stop = *host + *len;
+    if (!bracket)
+        return stop;
+    return *stop == ']' ? stop + 1 : NULL;
+}
+
+static int split_port(Url *u, const char *s)
+{
+    if (*s && *s != ':')
+        return fail("URL no válida", NULL);
+    const char *port = *s ? s + 1 : (u->tls ? "443" : "80");
+    if (!*port || strlen(port) >= sizeof u->port)
+        return fail("URL no válida", NULL);
+    strcpy(u->port, port);
+    return 0;
+}
+
 static int split_authority(Url *u, const char *s, size_t n)
 {
     if (!n || n >= sizeof u->authority)
         return fail("URL no válida", NULL);
     memcpy(u->authority, s, n);
     u->authority[n] = '\0';
-    const char *colon = strchr(u->authority, ':');
-    size_t host_len = colon ? (size_t)(colon - u->authority) : n;
-    const char *port = colon ? colon + 1 : (u->tls ? "443" : "80");
-    if (!host_len || host_len >= sizeof u->host || !*port || strlen(port) >= sizeof u->port)
+    const char *host;
+    size_t host_len;
+    const char *rest = split_host(u->authority, &host, &host_len);
+    if (!rest || !host_len || host_len >= sizeof u->host)
         return fail("URL no válida", NULL);
-    memcpy(u->host, u->authority, host_len);
+    memcpy(u->host, host, host_len);
     u->host[host_len] = '\0';
-    strcpy(u->port, port);
-    return 0;
+    return split_port(u, rest);
 }
 
 static int parse_url(const char *url, Url *u)
@@ -147,6 +170,20 @@ static int parse_url(const char *url, Url *u)
     size_t n = strcspn(url, "/?");
     u->path = url[n] == '/' ? url + n : "/";
     return split_authority(u, url, n);
+}
+
+static int is_loopback(const char *host)
+{
+    struct in_addr v4;
+    if (strcasecmp(host, "localhost") == 0 || strcmp(host, "::1") == 0)
+        return 1;
+    return inet_pton(AF_INET, host, &v4) == 1 && ntohl(v4.s_addr) >> 24 == 127;
+}
+
+/* Whether sending this request would put the API key on the network unencrypted. */
+static int exposes_key(const HttpRequest *req, const Url *u)
+{
+    return !u->tls && req->auth_bearer && req->auth_bearer[0] && !is_loopback(u->host);
 }
 
 /* Connection -------------------------------------------------------------- */
@@ -532,6 +569,8 @@ int http_request(const HttpRequest *req, HttpResponse *out)
     char *url = full_url(req->path_or_url);
     Url u;
     int rc = valid_request(req, url) ? parse_url(url, &u) : fail("petición no válida", NULL);
+    if (rc == 0 && exposes_key(req, &u))
+        rc = fail("No se envía la clave por http:// sin cifrar; usa https://", NULL);
     if (rc == 0)
         rc = exchange(req, &u, out);
     free(url);

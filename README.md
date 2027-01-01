@@ -21,7 +21,11 @@ Reading the forum works without an account. Alerts and chats need an API key fro
     ./build/fcuba logout
 
 The key is stored in `$XDG_CONFIG_HOME/fcuba_minimal/config` (or `~/.config/...`) with mode 0600.
-`FCUBA_BASE_URL` points the client at another server.
+`FCUBA_BASE_URL` (or `base_url` in the config file) points the client at another server.
+
+Security note: the key is sent only over `https://`, or over `http://` to a loopback host (`localhost`, `::1`,
+`127.0.0.0/8`) for local tests. The key goes to whatever `https://` host the base URL names, so only point it at
+a server you trust.
 
 ## Commands
 
@@ -57,7 +61,7 @@ The key is stored in `$XDG_CONFIG_HOME/fcuba_minimal/config` (or `~/.config/...`
 
 ## Footprint
 
-Measured on Linux x86-64: binary 736 KiB (751,816 bytes); resident memory of the UI on a thread screen about 4 MB
+Measured on Linux x86-64: binary 738 KiB (755,944 bytes); resident memory of the UI on a thread screen about 4 MB
 (guest, over HTTPS).
 
 ## Known limits

@@ -7,6 +7,9 @@
 #include "util.h"
 
 #define MAX_NEWLINES 3 /* two blank lines */
+/* Every line repeats one marker per quote level, so both the depth and the whole text are bounded. */
+#define MAX_QUOTE_MARKS 16
+#define MAX_TEXT (1024u * 1024u)
 
 typedef struct {
     sb_t out;
@@ -18,6 +21,8 @@ typedef struct {
     int quote;
     int pre;
     int code_block;
+    const char *code_close; /* cached position of the next "</code" */
+    const char *line_break; /* cached position of the next '\n' */
 } Render;
 
 typedef struct {
@@ -29,9 +34,14 @@ typedef struct {
 
 /* Output ------------------------------------------------------------------ */
 
+static int quote_marks(const Render *r)
+{
+    return r->quote < MAX_QUOTE_MARKS ? r->quote : MAX_QUOTE_MARKS;
+}
+
 static void line_prefix(Render *r)
 {
-    for (int i = 0; i < r->quote; i++)
+    for (int i = 0; i < quote_marks(r); i++)
         sb_append(&r->out, "> ");
     if (r->pre || r->code_block)
         sb_append(&r->out, "    ");
@@ -45,9 +55,9 @@ static void flush_pending(Render *r)
 {
     int line_start = r->out.len == 0 || r->newlines > 0;
     if (r->out.len) {
-        for (int i = 0; i < r->newlines; i++) {
+        for (int i = 0; i < r->newlines && r->out.len < MAX_TEXT; i++) {
             if (i > 0)
-                for (int q = 0; q < r->quote; q++)
+                for (int q = 0; q < quote_marks(r); q++)
                     sb_append(&r->out, ">");
             sb_append(&r->out, "\n");
         }
@@ -331,19 +341,29 @@ static void on_pre(Render *r, const Tag *t)
         r->pre--;
 }
 
-/* A <code> element is a block only when its content spans several lines. */
-static int has_newline_before_close(const char *s)
+/* First needle at or after s (the end of the text if none). The last answer is reused, so that many
+ * unclosed tags do not rescan the rest of the text each time. */
+static const char *next_match(const char **cache, const char *s, const char *needle)
 {
-    const char *close = strstr(s, "</code");
-    const char *nl = strchr(s, '\n');
-    return nl && close && nl < close;
+    if (!*cache || *cache < s) {
+        const char *hit = strstr(s, needle);
+        *cache = hit ? hit : s + strlen(s);
+    }
+    return *cache;
+}
+
+/* A <code> element is a block only when its content spans several lines. */
+static int has_newline_before_close(Render *r, const char *s)
+{
+    const char *close = next_match(&r->code_close, s, "</code");
+    return *close && next_match(&r->line_break, s, "\n") < close;
 }
 
 static void on_code(Render *r, const Tag *t)
 {
     if (r->pre)
         return;
-    if (!t->closing && has_newline_before_close(t->attrs_end)) {
+    if (!t->closing && has_newline_before_close(r, t->attrs_end)) {
         new_line(r);
         r->code_block = 1;
     } else if (t->closing && r->code_block) {
@@ -497,15 +517,32 @@ static const char *render_step(Render *r, const char *s)
     return s + render_text(r, s);
 }
 
+/* Applies the size limit without splitting a character, trims the end and marks a cut text. */
+static void finish_text(sb_t *out, int cut)
+{
+    if (out->len > MAX_TEXT) {
+        size_t n = MAX_TEXT;
+        while (n && ((unsigned char)out->data[n] & 0xC0) == 0x80)
+            n--;
+        out->len = n;
+        out->data[n] = '\0';
+        cut = 1;
+    }
+    while (out->len && isspace((unsigned char)out->data[out->len - 1]))
+        out->data[--out->len] = '\0';
+    if (cut)
+        sb_append(out, "\n[texto recortado]");
+}
+
 char *html_to_text(const char *html)
 {
     Render r = {0};
     sb_append(&r.out, "");
-    for (const char *s = html ? html : ""; *s;)
+    const char *s = html ? html : "";
+    while (*s && r.out.len < MAX_TEXT)
         s = render_step(&r, s);
     close_link(&r);
-    while (r.out.len && isspace((unsigned char)r.out.data[r.out.len - 1]))
-        r.out.data[--r.out.len] = '\0';
     sb_free(&r.link);
+    finish_text(&r.out, *s != '\0');
     return r.out.data;
 }

@@ -330,7 +330,10 @@ static void put_message(const Json *m, int with_position)
     put_author(json_get(m, "author"), ' ');
     put_date(json_get(m, "createdAt"), '\n');
     char *text = html_to_text(json_str(json_get(m, "bodyHtml")));
-    puts(text);
+    sb_t body = {0};
+    sb_append_body(&body, text);
+    puts(body.data);
+    sb_free(&body);
     free(text);
 }
 

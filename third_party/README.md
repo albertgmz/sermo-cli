@@ -1,14 +1,14 @@
 # Vendored code
 
-## mbedTLS 3.6.4 (`mbedtls/`)
+## mbedTLS 3.6.8 (`mbedtls/`)
 
-Taken from the release tarball `mbedtls-3.6.4.tar.bz2`
-(sha256 `ec35b18a6c593cf98c3e30db8b98ff93e8940a8c4e690e66b41dfc011d678110`).
+Taken from the release tarball `mbedtls-3.6.8.tar.bz2`
+(sha256 `bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b`).
 Only `include/`, `library/*.c`, `library/*.h` and `LICENSE` are kept; sources are unmodified.
 
-    tar -xjf mbedtls-3.6.4.tar.bz2
-    cp -r mbedtls-3.6.4/include mbedtls-3.6.4/LICENSE mbedtls/
-    cp mbedtls-3.6.4/library/*.[ch] mbedtls/library/
+    tar -xjf mbedtls-3.6.8.tar.bz2
+    cp -r mbedtls-3.6.8/include mbedtls-3.6.8/LICENSE mbedtls/
+    cp mbedtls-3.6.8/library/*.[ch] mbedtls/library/
     rm mbedtls/include/CMakeLists.txt mbedtls/include/.gitignore
 
 `mbedtls_config.h` (next to this file) replaces the default configuration through

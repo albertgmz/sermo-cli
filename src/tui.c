@@ -95,9 +95,15 @@ static size_t wrap_point(const char *s, size_t len, int width, size_t *next)
 
 static void wrap_line(const char *s, size_t len, int width, sb_t *out)
 {
+    int continued = 0;
     do {
+        /* A continuation must not pass for a post header either. */
+        int guard = continued && len >= 4 && memcmp(s, "--- ", 4) == 0;
+        if (guard)
+            sb_append(out, " ");
+        continued = 1;
         size_t next;
-        size_t cut = wrap_point(s, len, width, &next);
+        size_t cut = wrap_point(s, len, width - guard, &next);
         sb_appendn(out, s, cut);
         sb_append(out, "\n");
         s += next;
@@ -462,7 +468,7 @@ static void add_post(sb_t *body, const Json *post, int numbered)
     add_date(body, json_get(post, "createdAt"));
     sb_append(body, "\n");
     char *text = html_to_text(json_str(json_get(post, "bodyHtml")));
-    sb_append(body, text);
+    sb_append_body(body, text);
     free(text);
 }
 

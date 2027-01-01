@@ -19,6 +19,8 @@ void *xmalloc(size_t n);
 void *xrealloc(void *p, size_t n);
 char *xstrdup(const char *s);
 
+/* Appends a post body; a line that looks like a post header ("--- ") gets a leading space. */
+void sb_append_body(sb_t *sb, const char *text);
 /* Trims ASCII whitespace in place and returns the new start. */
 char *trim(char *s);
 /* Percent-encodes everything but RFC 3986 unreserved characters. */

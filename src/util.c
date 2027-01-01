@@ -202,3 +202,17 @@ void format_date(const char *iso, char out[17])
     out[10] = ' ';
     out[16] = '\0';
 }
+
+void sb_append_body(sb_t *sb, const char *text)
+{
+    for (;;) {
+        if (strncmp(text, "--- ", 4) == 0)
+            sb_append(sb, " ");
+        size_t n = strcspn(text, "\n");
+        if (!text[n])
+            break;
+        sb_appendn(sb, text, n + 1);
+        text += n + 1;
+    }
+    sb_append(sb, text);
+}

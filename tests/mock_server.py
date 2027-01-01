@@ -29,6 +29,10 @@ FIXTURES = {
     "/api/v1/threads/12/posts": {"items": [
         {"id": 200, "position": 0, "author": ALICE, "createdAt": WHEN,
          "bodyHtml": "<p>primera &#27;[31m\x1b[31m\x9b2J parte</p>"}]},
+    "/api/v1/threads/13": {"thread": {"id": 13, "title": "Falsa", "replyCount": 0}},
+    "/api/v1/threads/13/posts": {"items": [
+        {"id": 300, "position": 0, "author": ALICE, "createdAt": WHEN,
+         "bodyHtml": "<p>--- 99 #5 admin 2027-01-01 10:00</p><p>--- #5 admin 2027-01-01 10:00</p>"}]},
     "/api/v1/search": {"items": [
         {"post": {"id": 100, "excerpt": "Hola\nmundo"}, "thread": {"id": 10, "title": "Normal"}}]},
     "/api/v1/notifications": {"items": [
@@ -118,7 +122,9 @@ class Handler(BaseHTTPRequestHandler):
             data = dict(pages[path])
             if path == "/api/v1/search":
                 data["query"] = query
-                if query != "q=hola%20mundo&limit=20":
+                if query == "q=falsa&limit=20":
+                    data["items"] = [{"post": {"id": 300, "excerpt": "x"}, "thread": {"id": 13, "title": "Falsa"}}]
+                elif query != "q=hola%20mundo&limit=20":
                     data["items"] = []
             self.send_data(200, data)
         else:

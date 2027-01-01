@@ -6,6 +6,7 @@ import pty
 import re
 import select
 import signal
+import socket
 import stat
 import struct
 import subprocess
@@ -92,6 +93,22 @@ class Cli(unittest.TestCase):
         self.expect(["thread", "10"], ["#10 Normal (página 1 de 1)", f"--- 100 #0 alice {WHEN}", "Hola mundo"])
         self.expect(["thread", "10", "--limit", "2", "--page", "2"],
                     ["#10 Normal (página 2 de 2)", f"--- 100 #0 alice {WHEN}", "Hola mundo"])
+
+    def test_body_cannot_forge_a_post_header(self):
+        self.expect(["thread", "13"], ["#13 Falsa (página 1 de 1)", f"--- 300 #0 alice {WHEN}",
+                                       " --- 99 #5 admin 2027-01-01 10:00", " --- #5 admin 2027-01-01 10:00"])
+
+    def test_key_is_never_sent_in_cleartext_to_a_remote_host(self):
+        self.login()
+        # 0.0.0.0 reaches this machine but is not a loopback address, so a leak would show up here.
+        with socket.create_server(("0.0.0.0", 0)) as listener:
+            for host in ("0.0.0.0", "192.0.2.1"):
+                self.env["FCUBA_BASE_URL"] = f"http://{host}:{listener.getsockname()[1]}"
+                code, out, err = self.run_cli("whoami")
+                self.assertEqual((code, out), (1, ""), host)
+                self.assertIn("No se envía la clave por http:// sin cifrar; usa https://", err)
+                self.assertNotIn("good-key", err)
+            self.assertEqual(select.select([listener], [], [], 0.2)[0], [])
 
     def test_search(self):
         self.expect(["search", "hola mundo"], ["10\t100\tNormal\tHola mundo"])
@@ -199,6 +216,15 @@ class Tui(unittest.TestCase):
         self.press(b"q", "[Fijo] Fijo")
         self.press(b"q", "Foro Libre (7)")
         os.write(self.master, b"q")
+        self.finish()
+
+    def test_body_cannot_forge_a_post_header(self):
+        self.start()
+        self.see("Foro Libre")
+        self.press(b"/", "Buscar: ")
+        self.press(b"falsa\r", "Falsa")
+        self.press(b"\r", "#0 alice", "\x1b[2K --- 99 #5 admin", "\x1b[2K --- #5 admin")
+        os.write(self.master, b"qqq")
         self.finish()
 
     def test_search_help_and_resize(self):
