@@ -11,6 +11,7 @@
 #include "html.h"
 #include "http.h"
 #include "json.h"
+#include "tui.h"
 #include "util.h"
 
 #define EXIT_USAGE 2
@@ -27,37 +28,14 @@ typedef struct {
 
 /* API --------------------------------------------------------------------- */
 
-static void report_status(const Ctx *x, int status, const char *body)
-{
-    if (status == 401 || status == 403) {
-        if (x->config.api_key[0]) {
-            fputs("Clave API inválida o revocada. Ejecuta: fcuba login\n", stderr);
-            return;
-        }
-    }
-    Json *j = body ? json_parse(body, strlen(body)) : NULL;
-    char *message = str_oneline(json_str(json_get(json_get(j, "error"), "message")));
-    fprintf(stderr, "Error del servidor (%d)%s%s\n", status, message[0] ? ": " : "", message);
-    free(message);
-    json_free(j);
-}
-
 /* GET returning parsed JSON; NULL after printing why. */
 static Json *fetch(const Ctx *x, const char *path)
 {
-    char *body = NULL;
-    int status = api_call(x->api, "GET", path, NULL, &body);
-    Json *j = NULL;
-    if (status < 0) {
-        fprintf(stderr, "Error de conexión: %s\n", http_last_error());
-    } else if (status != 200) {
-        report_status(x, status, body);
-    } else {
-        j = json_parse(body, strlen(body));
-        if (!j)
-            fputs("Respuesta no válida del servidor\n", stderr);
-    }
-    free(body);
+    sb_t error = {0};
+    Json *j = api_get_json(x->api, path, &error);
+    if (!j)
+        fprintf(stderr, "%s\n", error.data);
+    sb_free(&error);
     return j;
 }
 
@@ -108,13 +86,9 @@ static void put_date(const Json *j, char sep)
 
 static void put_author(const Json *author, char sep)
 {
-    const Json *name = json_get(author, "username");
-    if (!name)
-        name = json_get(author, "name");
-    if (json_str(name))
-        put_text(name, sep);
-    else
-        printf("Invitado%c", sep); /* guests and deleted members have no name */
+    char *name = str_oneline(api_author(author));
+    printf("%s%c", name, sep);
+    free(name);
 }
 
 /* Commands ---------------------------------------------------------------- */
@@ -263,13 +237,10 @@ static void alert_row(const Json *n)
 
 static void chat_row(const Json *c)
 {
-    const Json *excerpt = json_get(json_get(c, "newestMessage"), "preview");
-    if (!excerpt)
-        excerpt = json_get(json_get(c, "lastMessage"), "excerpt");
     put_number(json_get(c, "id"), '\t');
     put_flag(json_get(c, "isUnread"), '\t');
     put_text(json_get(c, "title"), '\t');
-    put_text(excerpt, '\n');
+    put_text(api_chat_excerpt(c), '\n');
 }
 
 static int cmd_forums(Ctx *x)
@@ -340,10 +311,7 @@ static int print_page(const Ctx *x, const Json *title, long long total, const Js
             fputs("Respuesta inesperada del servidor\n", stderr);
         return 1;
     }
-    const Json *reported = json_get(list, "total");
-    if (json_type(reported) == JSON_NUMBER)
-        total = json_int(reported);
-    long long pages = total > 0 ? (total - 1) / x->limit + 1 : 1;
+    long long pages = api_pages(list, total, x->limit);
     printf("#%lld ", x->id);
     put_text(title, ' ');
     printf("(página %lld de %lld)\n", x->page, pages);
@@ -391,9 +359,7 @@ static int cmd_chat(Ctx *x)
 
 static int cmd_tui(Ctx *x)
 {
-    (void)x;
-    fputs("TUI no implementada\n", stderr);
-    return 1;
+    return tui_run(&x->config);
 }
 
 /* Arguments --------------------------------------------------------------- */

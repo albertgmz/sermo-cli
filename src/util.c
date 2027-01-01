@@ -121,20 +121,26 @@ char *str_oneline(const char *s)
     return out;
 }
 
-size_t utf8_width(const char *s)
+size_t utf8_next(const char *s, size_t left, long *wc)
 {
     mbstate_t state = {0};
+    wchar_t c;
+    size_t n = mbrtowc(&c, s, left, &state);
+    if (n == 0 || n > left) { /* invalid or truncated: resync on the next byte */
+        *wc = -1;
+        return 1;
+    }
+    *wc = (long)c;
+    return n;
+}
+
+size_t utf8_width(const char *s)
+{
     size_t width = 0, left = strlen(s);
     while (left) {
-        wchar_t wc;
-        size_t n = mbrtowc(&wc, s, left, &state);
-        int cols = 1;
-        if (n == 0 || n > left) { /* invalid byte: one column, resync */
-            n = 1;
-            state = (mbstate_t){0};
-        } else {
-            cols = wcwidth(wc);
-        }
+        long wc;
+        size_t n = utf8_next(s, left, &wc);
+        int cols = wc < 0 ? 1 : wcwidth((wchar_t)wc);
         width += cols > 0 ? (size_t)cols : 0;
         s += n;
         left -= n;

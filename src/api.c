@@ -42,3 +42,55 @@ int api_call(Api *a, const char *method, const char *path, const char *json_body
     *resp_body = res.data;
     return rc == 0 ? (int)res.status : -1;
 }
+
+static void status_error(const Api *a, int status, const char *body, sb_t *error)
+{
+    if ((status == 401 || status == 403) && a->config.api_key[0]) {
+        sb_append(error, "Clave API inválida o revocada. Ejecuta: fcuba login");
+        return;
+    }
+    Json *j = body ? json_parse(body, strlen(body)) : NULL;
+    char *message = str_oneline(json_str(json_get(json_get(j, "error"), "message")));
+    sb_appendf(error, "Error del servidor (%d)%s%s", status, message[0] ? ": " : "", message);
+    free(message);
+    json_free(j);
+}
+
+Json *api_get_json(Api *a, const char *path, sb_t *error)
+{
+    char *body = NULL;
+    int status = api_call(a, "GET", path, NULL, &body);
+    Json *j = NULL;
+    if (status < 0) {
+        sb_appendf(error, "Error de conexión: %s", http_last_error());
+    } else if (status != 200) {
+        status_error(a, status, body, error);
+    } else {
+        j = json_parse(body, strlen(body));
+        if (!j)
+            sb_append(error, "Respuesta no válida del servidor");
+    }
+    free(body);
+    return j;
+}
+
+long long api_pages(const Json *list, long long fallback_total, long long limit)
+{
+    const Json *reported = json_get(list, "total");
+    long long total = json_type(reported) == JSON_NUMBER ? json_int(reported) : fallback_total;
+    return total > 0 ? (total - 1) / limit + 1 : 1;
+}
+
+const char *api_author(const Json *author)
+{
+    const char *name = json_str(json_get(author, "username"));
+    if (!name)
+        name = json_str(json_get(author, "name"));
+    return name ? name : "Invitado"; /* guests and deleted members have no name */
+}
+
+const Json *api_chat_excerpt(const Json *conversation)
+{
+    const Json *excerpt = json_get(json_get(conversation, "newestMessage"), "preview");
+    return excerpt ? excerpt : json_get(json_get(conversation, "lastMessage"), "excerpt");
+}

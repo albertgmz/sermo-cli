@@ -18,13 +18,17 @@ FIXTURES = {
     "/api/v1/nodes": {"items": [
         {"id": 43, "type": "category", "depth": 0, "title": "Comunidad", "threadCount": 0},
         {"id": 44, "type": "forum", "depth": 1, "title": "Foro\tLibre", "threadCount": 7}]},
-    "/api/v1/nodes/44/threads": {"sticky": [thread(9, "Fijo", True)],
+    "/api/v1/nodes/44/threads": {"total": 21, "sticky": [thread(9, "Fijo", True)],
                                  "items": [thread(10, "Normal \x1b[31m", False),
                                            dict(thread(11, "Anon", False), bumpedAt=None,
                                                 author={"kind": "guest", "name": None})]},
     "/api/v1/threads/10": {"thread": {"id": 10, "title": "Normal", "replyCount": 2}},
     "/api/v1/threads/10/posts": {"items": [
         {"id": 100, "position": 0, "author": ALICE, "createdAt": WHEN, "bodyHtml": "<p>Hola <b>mundo</b></p>"}]},
+    "/api/v1/threads/12": {"thread": {"id": 12, "title": "Larga\x1b]0;pwn\x07", "replyCount": 45}},
+    "/api/v1/threads/12/posts": {"items": [
+        {"id": 200, "position": 0, "author": ALICE, "createdAt": WHEN,
+         "bodyHtml": "<p>primera &#27;[31m\x1b[31m\x9b2J parte</p>"}]},
     "/api/v1/search": {"items": [
         {"post": {"id": 100, "excerpt": "Hola\nmundo"}, "thread": {"id": 10, "title": "Normal"}}]},
     "/api/v1/notifications": {"items": [
@@ -36,6 +40,13 @@ FIXTURES = {
     "/api/v1/conversations/3": {"id": 3, "title": "Charla", "messageCount": 41},
     "/api/v1/conversations/3/messages": {"total": None, "items": [
         {"id": 31, "author": ALICE, "createdAt": WHEN, "bodyHtml": "<p>que bola</p>"}]},
+}
+PAGE2 = {
+    "/api/v1/nodes/44/threads": {"total": 21, "sticky": [], "items": [thread(12, "Larga", False)]},
+    "/api/v1/threads/12/posts": {"items": [
+        {"id": 220, "position": 20, "author": ALICE, "createdAt": WHEN, "bodyHtml": "<p>segunda parte</p>"}]},
+    "/api/v1/conversations/3/messages": {"total": None, "items": [
+        {"id": 51, "author": ALICE, "createdAt": WHEN, "bodyHtml": "<p>mensaje nuevo</p>"}]},
 }
 PRIVATE = ("/api/v1/me", "/api/v1/notifications", "/api/v1/conversations")
 
@@ -103,7 +114,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/v1/me":
             self.send_data(200, {"user": {"id": 1, "username": "tester"}})
         elif path in FIXTURES:
-            data = dict(FIXTURES[path])
+            pages = PAGE2 if "page=2" in query.split("&") and path in PAGE2 else FIXTURES
+            data = dict(pages[path])
             if path == "/api/v1/search":
                 data["query"] = query
                 if query != "q=hola%20mundo&limit=20":

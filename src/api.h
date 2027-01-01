@@ -2,6 +2,8 @@
 #define API_H
 
 #include "config.h"
+#include "json.h"
+#include "util.h"
 
 typedef struct Api Api;
 
@@ -9,5 +11,13 @@ Api *api_new(const Config *c);
 void api_free(Api *a);
 /* HTTP status, or <0 on transport error. *resp_body is malloc'd (NULL on error). */
 int api_call(Api *a, const char *method, const char *path, const char *json_body, char **resp_body);
+/* GET returning parsed JSON; on failure NULL and a message for the user in error. */
+Json *api_get_json(Api *a, const char *path, sb_t *error);
+/* Number of pages: list "total" when present, otherwise fallback_total. */
+long long api_pages(const Json *list, long long fallback_total, long long limit);
+/* Raw author name; never NULL. */
+const char *api_author(const Json *author);
+/* Last message of a conversation (may be NULL). */
+const Json *api_chat_excerpt(const Json *conversation);
 
 #endif

@@ -11,6 +11,7 @@
 #include "html.h"
 #include "http.h"
 #include "json.h"
+#include "tui.h"
 #include "util.h"
 
 static int failures;
@@ -146,6 +147,65 @@ static void test_util(void)
     sb_appendf(&sb, "-%d-%s", 7, "z");
     CHECK_STR(sb.data, "abcd-7-z");
     sb_free(&sb);
+}
+
+static void check_wrap(const char *in, int width, const char *want, int line)
+{
+    sb_t out = {0};
+    tui_wrap(in, width, &out);
+    check_str(out.data, want, line);
+    sb_free(&out);
+}
+
+static void test_wrap(void)
+{
+    check_wrap("uno dos tres", 7, "uno dos\ntres\n", __LINE__);
+    check_wrap("uno dos tres", 8, "uno dos\ntres\n", __LINE__);
+    check_wrap("abcdefgh ij", 3, "abc\ndef\ngh\nij\n", __LINE__);
+    check_wrap("a\n\nb", 10, "a\n\nb\n", __LINE__);
+    check_wrap("    ab cd", 7, "    ab\ncd\n", __LINE__);
+    check_wrap("\tx", 10, "    x\n", __LINE__);
+    check_wrap("漢字漢字", 5, "漢字\n漢字\n", __LINE__);
+    check_wrap("漢", 1, "漢\n", __LINE__);
+    check_wrap("", 10, "\n", __LINE__);
+}
+
+static void check_fit(const char *in, int cols, int pad, const char *want, int line)
+{
+    sb_t out = {0};
+    tui_fit(&out, in, cols, pad);
+    check_str(out.data, want, line);
+    sb_free(&out);
+}
+
+static void test_fit(void)
+{
+    check_fit("abcdef", 4, 0, "abcd", __LINE__);
+    check_fit("ab", 4, 1, "ab  ", __LINE__);
+    check_fit("ab", 4, 0, "ab", __LINE__);
+    check_fit("a漢字", 4, 1, "a漢 ", __LINE__);
+    check_fit("ñandú", 3, 0, "ñan", __LINE__);
+    check_fit("a\x1b" "b\xc2\x9b" "c\xff" "d\n", 20, 0, "a?b?c?d?", __LINE__);
+}
+
+static void test_keys(void)
+{
+    static const struct {
+        const char *in;
+        int key;
+        size_t used;
+    } cases[] = {
+        {"j", 'j', 1},           {"\r", '\r', 1},          {"\x1b", TUI_ESC, 1},
+        {"\x1b[A", TUI_UP, 3},   {"\x1b[B", TUI_DOWN, 3},  {"\x1bOA", TUI_UP, 3},
+        {"\x1bOB", TUI_DOWN, 3}, {"\x1b[5~", TUI_PGUP, 4}, {"\x1b[6~", TUI_PGDN, 4},
+        {"\x1b[1;5C", TUI_NONE, 6}, {"\x1bq", TUI_ESC, 1}, {"\x1b[", TUI_NONE, 2},
+        {"\xc3\xb1", 0xc3, 1},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        size_t used = 0;
+        int key = tui_key(cases[i].in, strlen(cases[i].in), &used);
+        check(key == cases[i].key && used == cases[i].used, "tui_key", 2000 + (int)i);
+    }
 }
 
 static int mode_of(const char *path)
@@ -294,6 +354,9 @@ int main(void)
     test_json_invalid();
     test_html();
     test_util();
+    test_wrap();
+    test_fit();
+    test_keys();
     test_config();
     CHECK(http_global_init() == 0);
     if (getenv("FCUBA_BASE_URL")) {

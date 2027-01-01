@@ -1,0 +1,70 @@
+# fcuba_minimal
+
+A small read-only terminal client for the fcuba.net forum, written in C11. HTTP and the terminal UI are our own;
+TLS is a vendored mbedTLS. No curl, no ncurses.
+
+## Requirements
+
+- gcc or clang, make
+- python3 (tests only)
+
+## Build
+
+    make            # -> build/fcuba
+
+## Login
+
+Reading the forum works without an account. Alerts and chats need an API key from
+<https://fcuba.net/account/api>:
+
+    ./build/fcuba login     # paste the key when asked (not echoed)
+    ./build/fcuba logout
+
+The key is stored in `$XDG_CONFIG_HOME/fcuba_minimal/config` (or `~/.config/...`) with mode 0600.
+`FCUBA_BASE_URL` points the client at another server.
+
+## Commands
+
+    fcuba                       terminal UI (same as fcuba tui)
+    fcuba whoami
+    fcuba forums
+    fcuba threads <nodeId>      [--page N] [--limit N]
+    fcuba thread <threadId>     [--page N] [--limit N]
+    fcuba search <query>
+    fcuba alerts
+    fcuba chats
+    fcuba chat <conversationId> [--page N] [--limit N]
+
+## Terminal UI keys
+
+| Key                  | Action                                      |
+|----------------------|---------------------------------------------|
+| Up/Down, `k`/`j`     | Move or scroll one line                     |
+| PgUp, PgDn, Space    | Scroll one screen                           |
+| Enter                | Open (`[Alertas]` and `[Chats]` are on top) |
+| Esc, `b`             | Back                                        |
+| `q`                  | Back; quit on the forum list                |
+| `<` `>`              | Previous / next page                        |
+| `/`                  | Search (from the forum list)                |
+| `r`                  | Reload                                      |
+| `?`                  | Show or hide the key help                   |
+
+## Tests
+
+    make test       # unit tests and CLI/TUI tests against a local mock server
+    make lint       # strict warnings as errors
+    make test-live  # guest checks against fcuba.net (needs network)
+
+## Footprint
+
+Measured on Linux x86-64: binary 736 KiB (751,816 bytes); resident memory of the UI on a thread screen about 4 MB
+(guest, over HTTPS).
+
+## Known limits
+
+- Read-only: no replies, new threads or messages.
+- Requests are synchronous; the UI waits while "Cargando..." is shown (20 s timeout).
+- A search result opens its thread on page 1, not on the matching post.
+- Alerts are listed but cannot be opened.
+- No images or attachments, no mouse, no themes.
+- `fcuba threads` leaves the date column empty when the server sends no `bumpedAt`.
