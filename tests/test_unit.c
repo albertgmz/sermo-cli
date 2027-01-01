@@ -625,6 +625,21 @@ static void test_quote_breakout(void)
         CHECK(strstr(out, kept[i]) != NULL && quote_holds(out));
         free(out);
     }
+    /* An unclosed literal tag in the post must not swallow the closing tag of our quote. */
+    static const char *const dangling[][2] = {{"texto [CODE]", "[ CODE]"}, {"texto [PLAIN]", "[ PLAIN]"},
+                                              {"texto [CODE=rich]", "[ CODE=rich]"}, {"texto [icode]", "[ icode]"}};
+    for (size_t i = 0; i < sizeof dangling / sizeof dangling[0]; i++) {
+        char *out = quoted(dangling[i][0]);
+        CHECK(strstr(out, dangling[i][1]) != NULL);
+        free(out);
+    }
+    /* Matching tags must not depend on the locale (only runs where tr_TR.UTF-8 is installed). */
+    if (setlocale(LC_CTYPE, "tr_TR.UTF-8")) {
+        char *out = quoted("[plain][QUOTE][/PLAIN][/QUOTE] FUERA");
+        setlocale(LC_CTYPE, "C"); /* the test helper, like Sermo, is locale-independent */
+        check(quote_holds(out), "tr_TR.UTF-8", __LINE__);
+        free(out);
+    }
 }
 
 static int draft_refused(const char *path)

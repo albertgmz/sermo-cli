@@ -4,7 +4,26 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <wctype.h>
+
+static long ascii_lower(long c)
+{
+    return c >= 'A' && c <= 'Z' ? c + 32 : c;
+}
+
+/* ASCII case-insensitive compare, independent of the locale. */
+static int ci_eq(const char *a, const char *b, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        unsigned char x = (unsigned char)a[i], y = (unsigned char)b[i];
+        if (x >= 'A' && x <= 'Z')
+            x = (unsigned char)(x + 32);
+        if (y >= 'A' && y <= 'Z')
+            y = (unsigned char)(y + 32);
+        if (x != y)
+            return 0;
+    }
+    return 1;
+}
 
 const char *write_check(const char *text, size_t len, size_t max)
 {
@@ -92,7 +111,7 @@ static int same_name(const char *a, const char *b)
     while (la && lb) {
         long ca, cb;
         size_t na = utf8_next(a, la, &ca), nb = utf8_next(b, lb, &cb);
-        if (ca < 0 || towlower((wint_t)ca) != towlower((wint_t)cb))
+        if (ca != cb && (ca < 0x80 ? ascii_lower(ca) : ca) != (cb < 0x80 ? ascii_lower(cb) : cb))
             return 0;
         a += na;
         la -= na;
@@ -153,8 +172,8 @@ typedef struct {
 /* Whether a quote tag starts at s; *closing tells which. */
 static int quote_tag(const char *s, int *closing)
 {
-    *closing = strncasecmp(s, "[/QUOTE]", 8) == 0;
-    return *closing || (strncasecmp(s, "[QUOTE", 6) == 0 && (s[6] == ']' || s[6] == '='));
+    *closing = ci_eq(s, "[/QUOTE]", 8);
+    return *closing || (ci_eq(s, "[QUOTE", 6) && (s[6] == ']' || s[6] == '='));
 }
 
 /* An opener the server accepts for certain, with nothing odd inside its option. */
@@ -182,7 +201,7 @@ static int is_literal_name(const char *name, size_t n)
 {
     static const char *const names[] = {"PLAIN", "CODE", "ICODE", "IMG", "URL", "EMAIL", "MEDIA", "ATTACH", "USER"};
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
-        if (strlen(names[i]) == n && strncasecmp(name, names[i], n) == 0)
+        if (strlen(names[i]) == n && ci_eq(name, names[i], n))
             return 1;
     return 0;
 }
@@ -191,7 +210,7 @@ static int is_literal_name(const char *name, size_t n)
 static size_t literal_end(const char *s, size_t at, size_t n)
 {
     for (size_t i = at + n + 1; s[i]; i++)
-        if (s[i] == '[' && s[i + 1] == '/' && strncasecmp(s + i + 2, s + at + 1, n) == 0 && s[i + n + 2] == ']')
+        if (s[i] == '[' && s[i + 1] == '/' && ci_eq(s + i + 2, s + at + 1, n) && s[i + n + 2] == ']')
             return i;
     return 0;
 }
@@ -235,7 +254,7 @@ static void hide(const char *s, char *hidden, size_t len)
 static size_t first_opener(const char *s, const char *name, size_t n)
 {
     for (size_t i = 0; s[i]; i++)
-        if (s[i] == '[' && strncasecmp(s + i + 1, name, n) == 0 && s[i + n + 1] && strchr("]= ", s[i + n + 1]))
+        if (s[i] == '[' && ci_eq(s + i + 1, name, n) && s[i + n + 1] && strchr("]= ", s[i + n + 1]))
             return i;
     return SIZE_MAX;
 }
@@ -248,7 +267,7 @@ static size_t *closer_reach(const char *s, size_t len)
     for (size_t i = 0; i < len; i++) {
         reach[i] = SIZE_MAX;
         size_t n = s[i] == '[' && s[i + 1] == '/' ? name_length(s + i + 2) : 0;
-        if (n && s[i + n + 2] == ']' && !(n == 5 && strncasecmp(s + i + 2, "QUOTE", 5) == 0))
+        if (n && s[i + n + 2] == ']' && !(n == 5 && ci_eq(s + i + 2, "QUOTE", 5)))
             reach[i] = first_opener(s, s + i + 2, n);
     }
     return reach;
@@ -270,9 +289,9 @@ static size_t first_rich(const char *s)
             continue;
         size_t n = name_length(s + i + 1);
         const char *option = s + i + n + 1;
-        int code = (n == 4 && strncasecmp(s + i + 1, "CODE", n) == 0) ||
-                   (n == 5 && strncasecmp(s + i + 1, "ICODE", n) == 0);
-        if (code && *option == '=' && strncasecmp(option + 1 + strspn(option + 1, "\"' "), "rich", 4) == 0)
+        int code = (n == 4 && ci_eq(s + i + 1, "CODE", n)) ||
+                   (n == 5 && ci_eq(s + i + 1, "ICODE", n));
+        if (code && *option == '=' && ci_eq(option + 1 + strspn(option + 1, "\"' "), "rich", 4))
             return i;
     }
     return SIZE_MAX;
@@ -321,20 +340,48 @@ static void pair(const char *s, size_t len, Tag *tags, size_t count)
 
 /* Appends source with every quote tag outside a safe pair broken by a space after its bracket,
  * which no reader takes for a tag, so that it cannot break out of the quote. */
+static void add_break(size_t **breaks, size_t *count, size_t at)
+{
+    *breaks = xrealloc(*breaks, (*count + 1) * sizeof **breaks);
+    (*breaks)[(*count)++] = at;
+}
+
+static int by_position(const void *a, const void *b)
+{
+    size_t x = *(const size_t *)a, y = *(const size_t *)b;
+    return (x > y) - (x < y);
+}
+
+/* An unclosed literal opener would swallow our closing tag, so it is broken as well. */
+static void add_dangling_literals(const char *s, size_t len, size_t **breaks, size_t *count)
+{
+    for (size_t i = 0; i < len; i++) {
+        size_t n = s[i] == '[' ? name_length(s + i + 1) : 0;
+        char next = n ? s[i + n + 1] : '\0';
+        if (n && next && strchr("]= ", next) && is_literal_name(s + i + 1, n) && !literal_end(s, i, n))
+            add_break(breaks, count, i);
+    }
+}
+
 static void append_balanced(sb_t *out, const char *source)
 {
     Tag *tags = NULL;
     size_t len = strlen(source), done = 0;
     size_t count = find_tags(source, &tags);
     pair(source, len, tags, count);
-    for (size_t i = 0; i < count; i++) {
-        if (tags[i].kept)
-            continue;
-        sb_appendn(out, source + done, tags[i].at + 1 - done);
+    size_t *breaks = NULL, total = 0;
+    for (size_t i = 0; i < count; i++)
+        if (!tags[i].kept)
+            add_break(&breaks, &total, tags[i].at);
+    add_dangling_literals(source, len, &breaks, &total);
+    qsort(breaks, total, sizeof *breaks, by_position);
+    for (size_t i = 0; i < total; i++) {
+        sb_appendn(out, source + done, breaks[i] + 1 - done);
         sb_append(out, " ");
-        done = tags[i].at + 1;
+        done = breaks[i] + 1;
     }
     sb_append(out, source + done);
+    free(breaks);
     free(tags);
     /* A head left open on the last line would take the closing tag as its option. */
     const char *line = strrchr(source, '\n');
