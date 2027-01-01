@@ -25,6 +25,8 @@ char *xstrdup(const char *s);
 int looks_like_header(const char *s, size_t len);
 /* Appends a post body; a line that looks like a post header gets a leading space. */
 void sb_append_body(sb_t *sb, const char *text);
+/* mkdir -p with mode 0700 for every directory that has to be created. */
+int make_dirs(const char *dir);
 /* Trims ASCII whitespace in place and returns the new start. */
 char *trim(char *s);
 /* Percent-encodes everything but RFC 3986 unreserved characters. */

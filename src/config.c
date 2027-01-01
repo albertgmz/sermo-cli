@@ -80,26 +80,6 @@ int config_load(Config *c)
     return rc;
 }
 
-/* mkdir -p with mode 0700 for every directory that has to be created. */
-static int make_dirs(const char *dir)
-{
-    char *copy = xstrdup(dir);
-    int rc = 0;
-    for (char *p = copy + 1; rc == 0; p++) {
-        if (*p != '/' && *p != '\0')
-            continue;
-        char saved = *p;
-        *p = '\0';
-        if (mkdir(copy, 0700) != 0 && errno != EEXIST)
-            rc = -1;
-        *p = saved;
-        if (!saved)
-            break;
-    }
-    free(copy);
-    return rc;
-}
-
 /* An empty value is left out of the file. */
 static int put_field(FILE *f, const char *name, const char *value)
 {

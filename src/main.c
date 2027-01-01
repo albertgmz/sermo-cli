@@ -10,6 +10,7 @@
 #include "mbedtls/platform_util.h"
 
 #include "api.h"
+#include "attach.h"
 #include "config.h"
 #include "html.h"
 #include "http.h"
@@ -27,6 +28,7 @@ typedef struct {
     Api *api;
     const char *arg;
     const char *title; /* second argument of new-thread and new-chat */
+    const char *out;   /* --out of attachment */
     long long id;
     long long page;
     long long limit;
@@ -343,6 +345,19 @@ static int cmd_chats(Ctx *x)
     return need_key(x) ? print_list(x, "/api/v1/conversations?limit=20", chat_row) : 1;
 }
 
+static void put_attachments(const Json *m)
+{
+    Attachment *files;
+    size_t n = attach_list(m, &files);
+    for (size_t i = 0; i < n; i++) {
+        sb_t label = {0};
+        attach_label(&files[i], &label);
+        printf("Adjunto %lld: %s\n", files[i].id, label.data);
+        sb_free(&label);
+    }
+    attach_list_free(files, n);
+}
+
 static void put_message(const Json *m, int with_position)
 {
     fputs("--- ", stdout);
@@ -359,6 +374,7 @@ static void put_message(const Json *m, int with_position)
     puts(body.data);
     sb_free(&body);
     free(text);
+    put_attachments(m);
 }
 
 /* Prints "#id title (página N de pages)" and the messages of one page. */
@@ -412,6 +428,59 @@ static int cmd_chat(Ctx *x)
     int rc = messages ? print_page(x, json_get(info, "title"), total, messages, 0) : 1;
     json_free(messages);
     json_free(info);
+    return rc;
+}
+
+/* Attachments ------------------------------------------------------------- */
+
+static int cmd_attachment(Ctx *x)
+{
+    sb_t error = {0};
+    Attachment f = {0};
+    char *path = NULL;
+    if (attach_fetch(x->api, x->id, &f, &error) == 0)
+        path = attach_save(x->api, &f, x->out, NULL, &error);
+    if (path)
+        puts(path);
+    else
+        fprintf(stderr, "%s\n", error.data);
+    int rc = !path;
+    free(path);
+    attach_clear(&f);
+    sb_free(&error);
+    return rc;
+}
+
+static int report_open(AttachResult result, const Attachment *f, const char *path, const sb_t *error)
+{
+    switch (result) {
+    case ATTACH_OPENED:
+        printf("Abierto: %s\n", f->name);
+        return 0;
+    case ATTACH_SAVED:
+        printf("Guardado en %s\n", path);
+        return 0;
+    case ATTACH_NOT_OPENED:
+        fprintf(stderr, "No se pudo abrir; guardado en %s\n", path);
+        return 1;
+    default:
+        fprintf(stderr, "%s\n", error->data);
+        return 1;
+    }
+}
+
+static int cmd_open_attachment(Ctx *x)
+{
+    sb_t error = {0};
+    Attachment f = {0};
+    char *path = NULL;
+    AttachResult result = ATTACH_FAILED;
+    if (attach_fetch(x->api, x->id, &f, &error) == 0)
+        result = attach_open(x->api, &f, NULL, &path, &error);
+    int rc = report_open(result, &f, path, &error);
+    free(path);
+    attach_clear(&f);
+    sb_free(&error);
     return rc;
 }
 
@@ -571,7 +640,7 @@ static int cmd_tui(Ctx *x)
 
 /* Arguments --------------------------------------------------------------- */
 
-typedef enum { ARG_NONE, ARG_WAY, ARG_ID, ARG_TEXT, ARG_ID_TITLE, ARG_TEXT_TITLE } ArgKind;
+typedef enum { ARG_NONE, ARG_WAY, ARG_ID, ARG_TEXT, ARG_ID_OUT, ARG_ID_TITLE, ARG_TEXT_TITLE } ArgKind;
 
 typedef struct {
     const char *name;
@@ -594,6 +663,8 @@ static const Command commands[] = {
     {"delete-post", cmd_delete_post, ARG_ID, 0},
     {"delete-thread", cmd_delete_thread, ARG_ID, 0},
     {"delete-message", cmd_delete_message, ARG_ID, 0},
+    {"attachment", cmd_attachment, ARG_ID_OUT, 0},
+    {"open-attachment", cmd_open_attachment, ARG_ID, 0},
 };
 
 static int usage(void)
@@ -604,7 +675,8 @@ static int usage(void)
           "     sermo new-thread <nodeId> <título> | reply <threadId> | edit <postId> |\n"
           "           send <conversationId> | edit-message <messageId> |\n"
           "           new-chat <usuario> <título>   (el texto, por la entrada)\n"
-          "     sermo delete-post <postId> | delete-thread <threadId> | delete-message <messageId>\n",
+          "     sermo delete-post <postId> | delete-thread <threadId> | delete-message <messageId>\n"
+          "     sermo attachment <fileId> [--out PATH] | open-attachment <fileId>\n",
           stderr);
     return EXIT_USAGE;
 }
@@ -641,17 +713,32 @@ static int parse_way(Ctx *x, char **argv)
     return !*argv;
 }
 
+/* The optional --out PATH of attachment. */
+static int parse_out(Ctx *x, char **argv)
+{
+    if (argv[0] && strcmp(argv[0], "--out") == 0 && argv[1] && argv[1][0]) {
+        x->out = argv[1];
+        argv += 2;
+    }
+    return !*argv;
+}
+
+/* The first argument: an id or a text. */
+static int parse_first(Ctx *x, ArgKind kind, const char *arg)
+{
+    x->arg = arg;
+    int is_id = kind == ARG_ID || kind == ARG_ID_OUT || kind == ARG_ID_TITLE;
+    return arg && (!is_id || parse_number(arg, LLONG_MAX, &x->id));
+}
+
 static int parse_args(Ctx *x, const Command *cmd, char **argv)
 {
     if (cmd->arg == ARG_WAY)
         return parse_way(x, argv);
-    if (cmd->arg != ARG_NONE) {
-        x->arg = *argv;
-        int is_id = cmd->arg == ARG_ID || cmd->arg == ARG_ID_TITLE;
-        if (!x->arg || (is_id && !parse_number(x->arg, LLONG_MAX, &x->id)))
-            return 0;
-        argv++;
-    }
+    if (cmd->arg != ARG_NONE && !parse_first(x, cmd->arg, *argv++))
+        return 0;
+    if (cmd->arg == ARG_ID_OUT)
+        return parse_out(x, argv);
     if (cmd->arg >= ARG_ID_TITLE && !(x->title = *argv++))
         return 0;
     return cmd->paged ? parse_options(x, argv) : !*argv;

@@ -1,5 +1,7 @@
 #include "util.h"
 
+#include <sys/stat.h>
+#include <errno.h>
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -256,4 +258,23 @@ void sb_append_body(sb_t *sb, const char *text)
         text += n + 1;
     }
     sb_append(sb, text);
+}
+
+int make_dirs(const char *dir)
+{
+    char *copy = xstrdup(dir);
+    int rc = 0;
+    for (char *p = copy + 1; rc == 0; p++) {
+        if (*p != '/' && *p != '\0')
+            continue;
+        char saved = *p;
+        *p = '\0';
+        if (mkdir(copy, 0700) != 0 && errno != EEXIST)
+            rc = -1;
+        *p = saved;
+        if (!saved)
+            break;
+    }
+    free(copy);
+    return rc;
 }

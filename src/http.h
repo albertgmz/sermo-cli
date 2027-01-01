@@ -16,6 +16,10 @@ typedef struct {
     const char *user_agent; /* NULL means sermo/<version> */
     int secret;             /* the body carries a password or a code: as private as a key */
     int timeout_ms;         /* 0 means 20 s */
+    /* With has_sink, the body of a 200 goes to the descriptor sink as it arrives: it needs a Content-Length, has
+     * no size limit, and the timeout counts from the last byte received. */
+    int has_sink;
+    int sink;
 } HttpRequest;
 
 typedef struct {
@@ -27,7 +31,8 @@ typedef struct {
 
 int http_global_init(void);
 void http_global_free(void);
-/* 0 = response received (any status), <0 = transport error. */
+/* 0 = response received (any status), -1 = transport error, -2 = the sink could not be written.
+ * For a body sent to the sink, data is empty and len counts the bytes. */
 int http_request(const HttpRequest *req, HttpResponse *out);
 void http_response_free(HttpResponse *r);
 /* Milliseconds one address may take to connect, out of left_ms with this many addresses still untried. */

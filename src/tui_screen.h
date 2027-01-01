@@ -3,6 +3,7 @@
 #define TUI_SCREEN_H
 
 #include "api.h"
+#include "attach.h"
 #include "tui.h"
 
 #define STACK_MAX 16
@@ -33,6 +34,8 @@ typedef struct {
     size_t offset; /* of the empty line that stands for its header in the body */
     char *author;
     char date[17];
+    Attachment *files;
+    size_t nfiles;
 } Post;
 
 typedef struct {
@@ -57,6 +60,8 @@ typedef struct {
     char **cursors;   /* recent threads: [n] opens page n + 1 */
     size_t ncursors;
     long long total, seen; /* messages of a conversation, and how many when its end was last in view */
+    long long file_post; /* the message whose attachments [o] is going through */
+    size_t file_next;    /* and the one it opens next */
 } Screen;
 
 typedef struct Tui Tui;
@@ -121,6 +126,11 @@ void tui_compose(Tui *t); /* reply, new thread or new conversation */
 void tui_quote(Tui *t);
 void tui_edit(Tui *t);
 void tui_delete(Tui *t);
+
+/* Attachments (tui_attach.c). */
+/* Starts over from the first attachment once another message is selected. */
+void tui_follow_files(Screen *s);
+void tui_open_attachment(Tui *t);
 
 /* Signing in (tui_login.c). */
 void tui_sign_in(Tui *t);

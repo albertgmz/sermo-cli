@@ -5,6 +5,7 @@ import json
 import os
 import pty
 import re
+import resource
 import select
 import signal
 import socket
@@ -442,7 +443,7 @@ class Grid:
 class Terminal(unittest.TestCase):
     """A client running on a pseudo-terminal."""
 
-    def start(self, key=None, command="tui", editor=None, no_color="", refresh_ms="", token=None):
+    def start(self, key=None, command="tui", editor=None, no_color="", refresh_ms="", token=None, extra=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         mock_server.reset_auth()
@@ -464,6 +465,7 @@ class Terminal(unittest.TestCase):
         env.pop("VISUAL", None)
         env["NO_COLOR"] = no_color
         env["SERMO_REFRESH_MS"] = refresh_ms
+        env.update(extra or {})
         del mock_server.WRITES[:]
         del mock_server.READS[:]
         self.master, self.slave = pty.openpty()
@@ -1342,7 +1344,342 @@ class Everyday(Terminal):
         self.quit(b"q")
 
 
+# Stands in for xdg-open (and open): records its arguments, its standard streams and its session.
+FAKE_OPENER = """#!/usr/bin/env python3
+import json, os, sys
+null = os.stat(os.devnull).st_rdev
+quiet = [os.fstat(fd).st_rdev == null for fd in (0, 1, 2)]
+with open(os.environ["FAKE_OPENED"], "a", encoding="utf-8") as out:
+    out.write(json.dumps([sys.argv[1:], quiet, os.getsid(0)]) + "\\n")
+"""
+
+
+def read_bytes(path):
+    with open(path, "rb") as src:
+        return src.read()
+
+
+def attachment_env(tmp):
+    """A home, a cache, a graphical session and a fake opener, all inside tmp."""
+    dirs = {name: os.path.join(tmp, name) for name in ("home", "cache", "bin", "work")}
+    for path in dirs.values():
+        os.mkdir(path)
+    for name in ("xdg-open", "open"):
+        with open(os.path.join(dirs["bin"], name), "w", encoding="utf-8") as out:
+            out.write(FAKE_OPENER)
+        os.chmod(os.path.join(dirs["bin"], name), 0o700)
+    env = {"HOME": dirs["home"], "XDG_CACHE_HOME": dirs["cache"], "DISPLAY": ":0", "WAYLAND_DISPLAY": "",
+           "PATH": dirs["bin"] + os.pathsep + os.environ["PATH"], "FAKE_OPENED": os.path.join(tmp, "opened")}
+    return dirs, env
+
+
+def opened(env, count):
+    """What the fake opener was given, once it has run count times."""
+    deadline = time.monotonic() + 10
+    while True:
+        lines = []
+        if os.path.exists(env["FAKE_OPENED"]):
+            with open(env["FAKE_OPENED"], encoding="utf-8") as src:
+                lines = src.read().splitlines(keepends=True)
+        if len(lines) >= count and all(line.endswith("\n") for line in lines) or time.monotonic() > deadline:
+            return [json.loads(line) for line in lines]
+        time.sleep(0.05)
+
+
+class Attachments(unittest.TestCase):
+    """The lines per attachment, attachment and open-attachment."""
+
+    def setUp(self):
+        mock_server.reset_auth()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dirs, extra = attachment_env(tmp.name)
+        self.work, self.cache = self.dirs["work"], os.path.join(self.dirs["cache"], "sermo")
+        self.env = dict(os.environ, XDG_CONFIG_HOME=tmp.name, SERMO_BASE_URL=Cli.base, **extra)
+        self.config = os.path.join(tmp.name, "sermo", "config")
+        del mock_server.FILE_LOG[:]
+
+    def run_cli(self, *args, stdin="", **kwargs):
+        done = subprocess.run([os.path.join(BUILD, "sermo"), *args], input=stdin, env=self.env, cwd=self.work,
+                              capture_output=True, text=True, timeout=60, **kwargs)
+        return done.returncode, done.stdout, done.stderr
+
+    def login(self):
+        self.assertEqual(self.run_cli("login", "--key", stdin="good-key\n")[0], 0)
+
+    def save(self, fid, name, *args):
+        self.assertEqual(self.run_cli("attachment", str(fid), *args), (0, name + "\n", ""), fid)
+        return read_bytes(os.path.join(self.work, name))
+
+    def refused(self, *args, **kwargs):
+        """The error of a download that must fail and leave no file behind."""
+        before = sorted(os.listdir(self.work))
+        code, out, err = self.run_cli(*args, **kwargs)
+        self.assertEqual((code, out), (1, ""), args)
+        self.assertEqual(sorted(os.listdir(self.work)), before, args)
+        return err
+
+    def test_reading_lists_attachments_and_downloads_nothing(self):
+        code, out, err = self.run_cli("thread", "20")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"una foto\nAdjunto 191937: foto.jpg (184 KB)\n--- 2001 #1 alice {WHEN}\n"
+                      "varios\nAdjunto 2: datos.zip (2 KB)\nAdjunto 3: adjunto-3 (9 B)\nAdjunto 4: evil (9 B)\n"
+                      "--- 2002", out)
+        self.assertTrue(out.endswith("nada\n"), out)
+        self.login()
+        code, out, err = self.run_cli("chat", "6")
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(out.endswith("mira\nAdjunto 191937: foto.jpg (184 KB)\nAdjunto 3: adjunto-3 (9 B)\n"), out)
+        self.assertEqual(mock_server.FILE_LOG, [])
+
+    def test_download_is_byte_for_byte_and_private(self):
+        self.assertEqual(self.save(191937, "foto.jpg"), mock_server.PHOTO)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.work, "foto.jpg")).st_mode), 0o600)
+        self.assertEqual(os.listdir(self.work), ["foto.jpg"])
+
+    def test_download_larger_than_the_response_limit(self):
+        self.assertGreater(len(mock_server.BIG), 8 * 1024 * 1024)
+        self.assertEqual(self.save(9, "grande.bin"), mock_server.BIG)
+
+    def test_names_from_the_server_are_made_safe(self):
+        for fid, name in ((4, "evil"), (5, "b"), (6, "x [31m y .txt"), (7, "\u00f1" * 57 + ".jpeg"), (8, "oculto"),
+                          (3, "adjunto-3"), (15, "adjunto-15")):
+            self.assertEqual(self.save(fid, name), b"datos\0fin", fid)
+        self.assertEqual(len(os.listdir(self.work)), 7)
+
+    def test_taken_names_get_a_number(self):
+        with open(os.path.join(self.work, "foto.jpg"), "w", encoding="utf-8") as out:
+            out.write("mia")
+        os.symlink("nowhere", os.path.join(self.work, "foto-1.jpg"))
+        self.assertEqual(self.save(191937, "foto-2.jpg"), mock_server.PHOTO)
+        self.assertEqual(self.save(191937, "foto-3.jpg"), mock_server.PHOTO)
+        self.assertEqual(read_bytes(os.path.join(self.work, "foto.jpg")), b"mia")
+        self.assertFalse(os.path.exists(os.path.join(self.work, "nowhere")))
+        self.save(3, "adjunto-3")
+        self.save(3, "adjunto-3-1")
+
+    def test_out_saves_there_and_never_replaces(self):
+        target = os.path.join(self.dirs["home"], "mio.bin")
+        self.assertEqual(self.run_cli("attachment", "191937", "--out", target), (0, target + "\n", ""))
+        self.assertEqual(read_bytes(target), mock_server.PHOTO)
+        self.assertEqual(self.save(3, "aqui", "--out", "aqui"), b"datos\0fin")
+        del mock_server.FILE_LOG[:]
+        self.assertEqual(self.run_cli("attachment", "3", "--out", target), (1, "", f"Ya existe: {target}\n"))
+        self.assertEqual(self.refused("attachment", "3", "--out", "aqui"), "Ya existe: aqui\n")
+        self.assertEqual(read_bytes(target), mock_server.PHOTO)
+        self.assertIn("nada/x", self.refused("attachment", "3", "--out", "nada/x"))
+
+    def test_broken_downloads_leave_nothing(self):
+        for fid in (10, 11, 12, 13):
+            self.assertIn("Error de conexión", self.refused("attachment", str(fid)), fid)
+            self.refused("attachment", str(fid), "--out", "salida")
+
+    def test_full_disk_leaves_nothing(self):
+        def limit():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (1000, 1000))
+
+        self.assertIn("No se pudo escribir", self.refused("attachment", "191937", preexec_fn=limit))
+
+    def test_interrupted_download_leaves_nothing(self):
+        proc = subprocess.Popen([os.path.join(BUILD, "sermo"), "attachment", "14"], env=self.env, cwd=self.work)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        deadline = time.monotonic() + 10
+        while not os.listdir(self.work) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(os.listdir(self.work))
+        proc.send_signal(signal.SIGINT)
+        self.assertEqual(proc.wait(10), -signal.SIGINT)
+        self.assertEqual(os.listdir(self.work), [])
+
+    def test_refusals(self):
+        self.assertEqual(self.refused("attachment", "404"), "Error del servidor (404): No encontrado\n")
+        self.assertEqual(self.refused("attachment", "403"), "Error del servidor (403): Sin acceso\n")
+        self.assertEqual(self.refused("attachment", "401"), "Error del servidor (401): unauthorized\n")
+        self.login()
+        self.assertEqual(self.refused("attachment", "401"), EXPIRED)
+        self.assertEqual(self.refused("open-attachment", "404"), "Error del servidor (404): No encontrado\n")
+        for args in (("attachment",), ("attachment", "x"), ("attachment", "3", "--out"), ("attachment", "3", "y"),
+                     ("open-attachment",), ("open-attachment", "0"), ("open-attachment", "3", "4")):
+            code, out, err = self.run_cli(*args)
+            self.assertEqual((code, out), (2, ""), args)
+            self.assertIn("Uso: sermo", err)
+
+    def test_credential_goes_only_to_the_base_url(self):
+        other = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(other.close)
+        self.addCleanup(mock_server.ELSEWHERE.__setitem__, "url", mock_server.ELSEWHERE["url"])
+        mock_server.ELSEWHERE["url"] = f"http://127.0.0.1:{other.getsockname()[1]}"
+        self.save(3, "adjunto-3")
+        self.assertEqual([auth for _, auth in mock_server.FILE_LOG], [None, None])
+        self.login()
+        del mock_server.FILE_LOG[:]
+        self.save(3, "adjunto-3-1")
+        self.assertEqual(self.run_cli("open-attachment", "3")[0], 0)
+        self.assertEqual({auth for _, auth in mock_server.FILE_LOG}, {"Bearer good-key"})
+        (argv, _, _), = opened(self.env, 1)
+        self.assertEqual(argv, [os.path.join(self.cache, "3.png")])
+        other.setblocking(False)
+        self.assertRaises(BlockingIOError, other.accept)
+
+    def test_open_uses_the_cache_with_the_extension_of_the_type(self):
+        target = os.path.join(self.cache, "191937.jpg")
+        self.assertEqual(self.run_cli("open-attachment", "191937"), (0, "Abierto: foto.jpg\n", ""))
+        (argv, quiet, session), = opened(self.env, 1)
+        self.assertEqual((argv, quiet), ([target], [True, True, True]))
+        self.assertNotEqual(session, os.getsid(0))
+        self.assertEqual(read_bytes(target), mock_server.PHOTO)
+        self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(self.cache).st_mode), 0o700)
+        del mock_server.FILE_LOG[:]
+        self.assertEqual(self.run_cli("open-attachment", "191937")[0], 0)
+        self.assertEqual([path for path, _ in mock_server.FILE_LOG], ["/api/v1/files/191937/metadata"])
+        with open(target, "wb") as out:
+            out.write(b"cortado")
+        self.assertEqual(self.run_cli("open-attachment", "191937")[0], 0)
+        self.assertEqual(read_bytes(target), mock_server.PHOTO)
+        self.assertEqual(len(opened(self.env, 3)), 3)
+        self.assertEqual(self.run_cli("open-attachment", "6")[0], 0)  # the server names it .txt or anything
+        self.assertEqual(opened(self.env, 4)[3][0], [os.path.join(self.cache, "6.txt")])
+        self.assertEqual(os.listdir(self.work), [])
+
+    def test_open_deletes_only_old_cached_files(self):
+        os.makedirs(self.cache)
+        day_old = time.time() - 25 * 3600
+        names = ["1.jpg", "22.pdf", "3.exe", "a1.jpg", "4.jpg.bak", "notas", "5.png"]
+        for name in names:
+            path = os.path.join(self.cache, name)
+            with open(path, "wb"):
+                pass
+            if name != "5.png":
+                os.utime(path, (day_old, day_old))
+        self.assertEqual(self.run_cli("open-attachment", "3")[0], 0)
+        self.assertEqual(sorted(os.listdir(self.cache)), ["3.exe", "3.png", "4.jpg.bak", "5.png", "a1.jpg", "notas"])
+
+    def test_open_without_xdg_cache_home_uses_dot_cache(self):
+        del self.env["XDG_CACHE_HOME"]
+        self.assertEqual(self.run_cli("open-attachment", "3")[0], 0)
+        self.assertEqual(opened(self.env, 1)[0][0], [os.path.join(self.dirs["home"], ".cache", "sermo", "3.png")])
+
+    def test_other_types_are_saved_and_not_opened(self):
+        for fid, name in ((2, "datos.zip"), (15, "adjunto-15"), (9, "grande.bin")):
+            self.assertEqual(self.run_cli("open-attachment", str(fid)), (0, f"Guardado en {name}\n", ""))
+        self.assertEqual(sorted(os.listdir(self.work)), ["adjunto-15", "datos.zip", "grande.bin"])
+        self.assertFalse(os.path.exists(self.env["FAKE_OPENED"]))
+        self.assertFalse(os.path.exists(self.cache))
+
+    @unittest.skipIf(sys.platform == "darwin", "macOS always has a graphical session")
+    def test_without_a_graphical_session_it_is_saved(self):
+        self.env["DISPLAY"] = ""
+        self.assertEqual(self.run_cli("open-attachment", "191937"), (0, "Guardado en foto.jpg\n", ""))
+        self.assertFalse(os.path.exists(self.env["FAKE_OPENED"]))
+        del self.env["DISPLAY"]
+        self.env["WAYLAND_DISPLAY"] = "wayland-0"
+        self.assertEqual(self.run_cli("open-attachment", "3")[0], 0)
+        self.assertEqual(len(opened(self.env, 1)), 1)
+
+    def test_opener_that_cannot_run(self):
+        self.env["PATH"] = self.work
+        target = os.path.join(self.cache, "3.png")
+        self.assertEqual(self.run_cli("open-attachment", "3"), (1, "", f"No se pudo abrir; guardado en {target}\n"))
+        self.assertEqual(read_bytes(target), b"datos\0fin")
+
+
+def zombies(parent):
+    found = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as src:
+                fields = src.read().rsplit(")", 1)[1].split()
+        except OSError:
+            continue
+        if fields[0] == "Z" and int(fields[1]) == parent:
+            found.append(pid)
+    return found
+
+
+class TuiAttachments(Terminal):
+    idle, grid, assert_framed = Everyday.idle, Everyday.grid, Everyday.assert_framed
+
+    def open_thread(self, **changes):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dirs, env = attachment_env(tmp.name)
+        env.update(changes)
+        self.env = env
+        del mock_server.FILE_LOG[:]
+        self.start("good-key", extra=env)
+        self.see("Foro Libre")
+        self.press(b"/adjuntos\r", "Adjuntos: x")
+        self.press(b"\r", "Adjunto: foto.jpg (184 KB)", "Comando")
+
+    def test_line_in_the_box_and_keys_that_fit(self):
+        self.open_thread()
+        self.idle(0.1)
+        grid = self.grid()
+        self.assert_framed(grid)
+        text = "\n".join(grid.lines)
+        for line in ("│ Adjunto: foto.jpg (184 KB)", "│ Adjunto: datos.zip (2 KB)", "│ Adjunto: adjunto-3 (9 B)"):
+            self.assertIn(line, text)
+        self.assertIn("[o]Ver [c]Responder [R]Citar [e]Editar [d]Borrar", grid.lines[22])
+        self.press(b"nn", BAR + "─ #2 alice", "Comando")
+        self.idle(0.1)
+        bar = self.grid().lines[22]
+        self.assertNotIn("[o]", bar)
+        self.assertIn("[r]Recargar", bar)
+        self.press(b"o", "Este mensaje no tiene adjuntos")
+        self.press(b"?", "abrir su adjunto")
+        self.press(b"x", "Comando")
+        self.assertEqual(mock_server.FILE_LOG, [])
+        self.quit(b"qqq")
+
+    def test_o_opens_one_attachment_after_the_other(self):
+        self.open_thread()
+        cache = os.path.join(self.dirs["cache"], "sermo")
+        self.press(b"o", "Descargando foto.jpg (184 KB)...", "Abierto: foto.jpg")
+        self.assertEqual(opened(self.env, 1)[0][:2], [[os.path.join(cache, "191937.jpg")], [True, True, True]])
+        self.assertNotEqual(opened(self.env, 1)[0][2], os.getsid(self.proc.pid))
+        if os.path.isdir("/proc"):
+            self.assertEqual(zombies(self.proc.pid), [])
+        self.press(b"n", BAR + "─ #1 alice", "Comando")
+        saved = os.path.join(self.dirs["home"], "datos.zip")
+        self.press(b"o", "Descargando datos.zip (2 KB)...", "Guardado en " + saved)
+        self.assertTrue(os.path.exists(saved))
+        self.press(b"o", "Abierto 2 de 3: adjunto-3. Pulsa o para el siguiente")
+        self.press(b"o", "Abierto 3 de 3: evil. Pulsa o para el siguiente")
+        self.press(b"o", "Guardado en " + saved[:-4] + "-1.zip")
+        self.press(b"p", BAR + "─ #0 alice", "Comando")
+        self.press(b"n", BAR + "─ #1 alice", "Comando")
+        self.press(b"o", "Guardado en " + saved[:-4] + "-2.zip")  # the first one again
+        del mock_server.FILE_LOG[:]
+        self.press(b"p", BAR + "─ #0 alice", "Comando")
+        self.press(b"o", "Abierto: foto.jpg")
+        self.assertEqual(mock_server.FILE_LOG, [])  # cached, and its facts came with the post
+        self.assertEqual(len(opened(self.env, 4)), 4)
+        self.quit(b"qqq")
+
+    def test_o_without_a_graphical_session_saves_in_home(self):
+        self.open_thread(DISPLAY="")
+        target = os.path.join(self.dirs["home"], "foto.jpg")
+        self.press(b"o", "Guardado en " + target)
+        self.assertEqual(read_bytes(target), mock_server.PHOTO)
+        self.assertFalse(os.path.exists(self.env["FAKE_OPENED"]))
+        self.quit(b"qqq")
+
+    def test_o_reports_a_missing_opener_and_a_refused_download(self):
+        self.open_thread(PATH="/nonexistent")
+        self.press(b"o", "No se pudo abrir; guardado en " + self.dirs["cache"])
+        self.addCleanup(mock_server.FILES[3].__setitem__, "mode", None)
+        mock_server.FILES[3]["mode"] = 404
+        self.press(b"n", BAR + "─ #1 alice", "Comando")
+        self.press(b"o", "Guardado en ")
+        self.press(b"o", "Error del servidor (404): No encontrado")
+        self.quit(b"qqq")
+
+
 def main():
+    mock_server.attachment_fixtures()
     server = mock_server.start()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     Cli.base = f"http://127.0.0.1:{server.server_port}"

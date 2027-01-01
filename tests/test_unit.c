@@ -1,5 +1,6 @@
 /* Unit tests. The HTTP cases need SERMO_BASE_URL pointing at tests/mock_server.py. */
 #include <ctype.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <locale.h>
 #include <stdio.h>
@@ -11,6 +12,7 @@
 #include <unistd.h>
 
 #include "api.h"
+#include "attach.h"
 #include "config.h"
 #include "edit.h"
 #include "html.h"
@@ -984,6 +986,111 @@ static void test_http_targets(void)
     api_free(api);
 }
 
+static void test_attach_names(void)
+{
+    static const struct {
+        const char *in, *want;
+    } cases[] = {
+        {"foto.jpg", "foto.jpg"},     {"../evil", "evil"},         {"a/b", "b"},
+        {"..\\..\\.oculto", "oculto"}, {"x\x1b\ny.txt", "x  y.txt"}, {NULL, "adjunto-7"},
+        {"", "adjunto-7"},            {"..", "adjunto-7"},         {"a/", "adjunto-7"},
+        {" . .bashrc ", "bashrc"},    {"mal\xc3.txt", "mal?.txt"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char *name = attach_name(cases[i].in, 7);
+        check_str(name, cases[i].want, 4000 + (int)i);
+        free(name);
+    }
+    /* 120 bytes at most, cut between characters, with the extension kept. */
+    char *in = repeated("a", "\xc3\xb1", 100, ".jpeg");
+    char *want = repeated("a", "\xc3\xb1", 57, ".jpeg");
+    char *got = attach_name(in, 7);
+    CHECK_STR(got, want);
+    CHECK(strlen(got) == 120);
+    free(in);
+    free(want);
+    free(got);
+    in = repeated("", "\xc3\xb1", 100, "");
+    got = attach_name(in, 7);
+    CHECK(strlen(got) == 120);
+    free(in);
+    free(got);
+    in = repeated("a.", "x", 300, ""); /* too long to be an extension */
+    got = attach_name(in, 7);
+    CHECK(strlen(got) == 120 && got[0] == 'a');
+    free(in);
+    free(got);
+}
+
+static void test_attach_sizes(void)
+{
+    static const struct {
+        long long bytes;
+        const char *want;
+    } cases[] = {
+        {0, "0 B"},           {1023, "1023 B"},    {1024, "1 KB"},           {188393, "184 KB"},
+        {1048575, "1 MB"},    {1048576, "1 MB"},   {9437191, "9 MB"},        {5368709120, "5120 MB"},
+        {LLONG_MAX, "8796093022208 MB"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char out[32];
+        attach_size(cases[i].bytes, out, sizeof out);
+        check_str(out, cases[i].want, 4100 + (int)i);
+    }
+}
+
+static void test_attach_parse(void)
+{
+    Json *j = parse("{\"attachments\":[{\"fileId\":5,\"byteSize\":2,\"contentType\":\"video/quicktime\","
+                    "\"filename\":\"v.exe\"},{\"id\":6,\"contentType\":\"text/html\"},{\"fileId\":\"x\"}]}");
+    Attachment *files;
+    size_t n = attach_list(j, &files);
+    CHECK(n == 2);
+    CHECK(files[0].id == 5 && files[0].size == 2);
+    CHECK_STR(files[0].ext, "mov");
+    CHECK(files[1].id == 6 && files[1].ext == NULL);
+    CHECK_STR(files[1].name, "adjunto-6");
+    attach_list_free(files, n);
+    json_free(j);
+}
+
+static int sunk(const char *path, int fd, HttpResponse *r)
+{
+    HttpRequest req = {.method = "GET", .path_or_url = path, .timeout_ms = 1000, .sink = fd, .has_sink = 1};
+    return http_request(&req, r);
+}
+
+static void test_http_sink(void)
+{
+    static const char *const broken[] = {"/test/cut", "/test/longer", "/test/sunk-chunked", "/test/nolength",
+                                         "/test/stall"};
+    HttpResponse r = {0};
+    FILE *f = tmpfile();
+    CHECK(f && sunk("/test/binary", fileno(f), &r) == 0);
+    CHECK(r.status == 200 && r.len == 76800);
+    http_response_free(&r);
+    static unsigned char got[80000];
+    CHECK(f && fseek(f, 0, SEEK_SET) == 0 && fread(got, 1, sizeof got, f) == 76800);
+    CHECK(got[0] == 0 && got[255] == 255 && got[76799] == 255);
+    /* Longer in all than the timeout, but never that long without a byte. */
+    CHECK(sunk("/test/drip", fileno(f), &r) == 0 && r.len == 6);
+    http_response_free(&r);
+    for (size_t i = 0; i < sizeof broken / sizeof broken[0]; i++) {
+        check(sunk(broken[i], fileno(f), &r) == -1, broken[i], __LINE__);
+        CHECK(http_last_error()[0] != '\0' && r.data == NULL);
+    }
+    CHECK(sunk("/test/401", fileno(f), &r) == 0 && r.status == 401);
+    CHECK_STR(r.data, "{\"error\":{\"message\":\"no\"}}");
+    http_response_free(&r);
+    fclose(f);
+    int full = open("/dev/full", O_WRONLY); /* Linux only */
+    if (full >= 0) {
+        CHECK(sunk("/test/binary", full, &r) == -2);
+        CHECK(strstr(http_last_error(), "No se pudo escribir") != NULL);
+        close(full);
+    }
+}
+
 int main(void)
 {
     setlocale(LC_CTYPE, "C.UTF-8");
@@ -1009,6 +1116,9 @@ int main(void)
     test_quote_breakout();
     test_drafts();
     test_thread_places();
+    test_attach_names();
+    test_attach_sizes();
+    test_attach_parse();
     test_connect_share();
     test_config();
     test_config_token();
@@ -1022,6 +1132,7 @@ int main(void)
         test_http_cleartext_key();
         test_http_cookies();
         test_http_login_headers();
+        test_http_sink();
     } else {
         check(0, "SERMO_BASE_URL not set; run through make test", __LINE__);
     }

@@ -50,6 +50,15 @@ only point it at a server you trust.
     sermo alerts
     sermo chats
     sermo chat <conversationId> [--page N] [--limit N]
+    sermo attachment <fileId>   [--out PATH]
+    sermo open-attachment <fileId>
+
+`thread` y `chat` muestran una línea por adjunto (`Adjunto 191937: foto.jpg (184 KB)`) y no descargan nada.
+`attachment` guarda el archivo en el directorio actual (`foto-1.jpg`, `foto-2.jpg`... si el nombre está ocupado) o en
+`PATH`, sin sobrescribir nunca, e imprime dónde. `open-attachment` abre imágenes (JPEG, PNG, GIF, WebP), vídeo (MP4,
+WebM, QuickTime), audio (MP3, M4A, Ogg, WAV), PDF y texto plano con `xdg-open` (`open` en macOS) desde una copia en
+`$XDG_CACHE_HOME/sermo` (o `~/.cache/sermo`), que se borra pasado un día en la siguiente apertura. Cualquier otro tipo,
+o sin sesión gráfica, se guarda y no se abre.
 
 ## Escribir
 
@@ -95,6 +104,7 @@ siendo un archivo privado tuyo.
 | `?`                  | Ayuda completa; cualquier tecla la cierra (si no cabe, las de moverse la desplazan) |
 | `u`                  | Abrir el hilo en el primer mensaje no leído                  |
 | `n` `p`              | Seleccionar mensaje siguiente / anterior                     |
+| `o`                  | Abrir los adjuntos del mensaje, uno por pulsación (sin sesión gráfica, al directorio personal) |
 | `c`                  | Responder; hilo o chat nuevo en las listas                   |
 | `R`                  | Responder citando el mensaje seleccionado (hilos y chats)    |
 | `e`                  | Editar el mensaje seleccionado (en chats, solo los tuyos)    |
@@ -152,6 +162,7 @@ Measured on Linux x86-64: binary 790 KiB (809,256 bytes); resident memory of the
 - Drafts kept after a failure are resent by hand.
 - Requests are synchronous; the UI waits while "Cargando..." is shown (20 s timeout).
 - The automatic refresh of a conversation follows new messages only when you are at the end of the last page.
-- No images or attachments, no mouse, no themes.
+- No inline images, no uploading attachments, no mouse, no themes.
+- A download cannot be cancelled from the terminal UI, which waits for it to finish.
 - The new-message count is the change in the conversation's `messageCount`, so a message deleted in the same
   interval hides one.

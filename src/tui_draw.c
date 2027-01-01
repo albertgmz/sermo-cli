@@ -33,7 +33,7 @@ static const struct {
     {"Flechas, j k", "mover o desplazar una línea"},
     {"AvPág, RePág", "una pantalla (también Espacio)"},
     {"g G", "primero / último"},
-    {"n p", "mensaje siguiente / anterior"},
+    {"n p, o", "mensaje siguiente / anterior; abrir su adjunto"},
     {"< >", "página anterior / siguiente"},
     {"Abrir y volver", NULL},
     {"Enter", "abrir"},
@@ -351,6 +351,7 @@ static void draw_text(Canvas *c, const Layout *l, Screen *s)
     if (s->bottom && s->loaded_page == s->pages)
         s->seen = s->total;
     follow_selection(s, starts, height);
+    tui_follow_files(s);
     char *line = wrapped.data;
     for (size_t i = 0; i < s->top; i++)
         line = strchr(line, '\n') + 1;
@@ -519,6 +520,8 @@ static void add_hints(const Tui *t, const Screen *s, sb_t *line)
     sb_appendf(line, "[?]Ayuda %s%s", t->has_key ? "" : "[i]Entrar ", keys[s->kind]);
     if (s->pages > 1)
         sb_append(line, " [<>]Pág");
+    if (tui_is_text(s) && s->sel < s->nposts && s->posts[s->sel].nfiles)
+        sb_append(line, " [o]Ver"); /* short: with the writing keys it just fits 80 columns */
     if (t->has_key && s->kind < sizeof writing / sizeof writing[0] && writing[s->kind])
         sb_append(line, writing[s->kind]);
 }

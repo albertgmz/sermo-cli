@@ -52,6 +52,7 @@ typedef struct {
     int fd;
     int use_tls;
     long long deadline;
+    int idle_ms; /* not 0: the deadline restarts with every byte received */
     mbedtls_ssl_context ssl;
 } Conn;
 
@@ -283,6 +284,13 @@ static int tcp_connect(const Url *u, long long deadline)
     return fd >= 0 ? fd : fail("no se pudo conectar", strerror(saved));
 }
 
+static int received(Conn *c, int got)
+{
+    if (got > 0 && c->idle_ms)
+        c->deadline = now_ms() + c->idle_ms;
+    return got;
+}
+
 /* Bytes moved, 0 on EOF, -1 on error or timeout. */
 static int socket_io(Conn *c, void *buf, size_t n, short events)
 {
@@ -291,7 +299,7 @@ static int socket_io(Conn *c, void *buf, size_t n, short events)
             return -1;
         ssize_t got = events == POLLIN ? recv(c->fd, buf, n, 0) : send(c->fd, buf, n, MSG_NOSIGNAL);
         if (got >= 0)
-            return (int)got;
+            return events == POLLIN ? received(c, (int)got) : (int)got;
         if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
             return -1;
     }
@@ -438,17 +446,17 @@ static const char *header_value(const char *head, const char *name)
     return NULL;
 }
 
-static int check_head(const Head *h, const char *length)
+static int check_head(const Head *h, const char *length, int sink)
 {
     if (h->status < 100 || (length && !h->chunked && h->length < 0))
         return fail("respuesta HTTP no válida", NULL);
-    if (h->length > (long long)HTTP_MAX_RESPONSE)
+    if (h->length > (long long)HTTP_MAX_RESPONSE && !(sink && h->status == 200))
         return fail("respuesta demasiado grande", NULL);
     return 0;
 }
 
 /* 0 parsed, 1 incomplete, -1 invalid. */
-static int parse_head(char *raw, Head *h)
+static int parse_head(char *raw, Head *h, int sink)
 {
     char *end = strstr(raw, "\r\n\r\n");
     if (!end)
@@ -463,7 +471,7 @@ static int parse_head(char *raw, Head *h)
     h->length = length && !h->chunked ? strtoll(length, NULL, 10) : -1;
     h->body = (size_t)(end - raw) + 4;
     *end = '\r';
-    return check_head(h, length);
+    return check_head(h, length, sink);
 }
 
 /* Decodes a chunked body into out: 0 complete, 1 incomplete, -1 invalid. */
@@ -579,20 +587,73 @@ static int read_block(Conn *c, sb_t *raw)
     return 1;
 }
 
-static int receive(Conn *c, sb_t *raw, HttpResponse *out)
+static int write_all(int fd, const char *p, size_t n)
+{
+    while (n) {
+        ssize_t put = write(fd, p, n);
+        if (put < 0 && errno == EINTR)
+            continue;
+        if (put <= 0) {
+            fail("No se pudo escribir el archivo", strerror(errno));
+            return -2;
+        }
+        p += put;
+        n -= (size_t)put;
+    }
+    return 0;
+}
+
+/* Writes a piece of a body of which *left bytes are still due. */
+static int sink_piece(int fd, const char *p, size_t n, long long *left)
+{
+    if ((long long)n > *left)
+        return fail("respuesta más larga de lo anunciado", NULL);
+    *left -= (long long)n;
+    return write_all(fd, p, n);
+}
+
+/* Sends to fd the body that starts in raw, through a fixed buffer. */
+static int sink_body(Conn *c, const sb_t *raw, const Head *h, int fd, HttpResponse *out)
+{
+    if (h->chunked || h->length < 0)
+        return fail("respuesta HTTP no válida", NULL);
+    char block[16384];
+    long long left = h->length;
+    int got = 0;
+    int rc = sink_piece(fd, raw->data + h->body, raw->len - h->body, &left);
+    while (rc == 0 && (got = conn_read(c, block, sizeof block)) > 0)
+        rc = sink_piece(fd, block, (size_t)got, &left);
+    if (rc != 0)
+        return rc;
+    if (left)
+        return got < 0 ? -1 : fail("respuesta incompleta", NULL);
+    *out = (HttpResponse){.data = xstrdup(""), .len = (size_t)h->length, .status = h->status};
+    return 0;
+}
+
+/* Reads one more block and parses the head once it is all there: 1 more data, 0 EOF, -1 error. */
+static int read_more(Conn *c, sb_t *raw, Head *head, int *have_head, int sink)
+{
+    int more = read_block(c, raw);
+    if (more >= 0 && !*have_head && raw->len) {
+        int rc = parse_head(raw->data, head, sink);
+        if (rc < 0)
+            return -1;
+        *have_head = rc == 0;
+    }
+    return more;
+}
+
+static int receive(Conn *c, const HttpRequest *req, sb_t *raw, HttpResponse *out)
 {
     Head head = {0};
     int have_head = 0;
     for (;;) {
-        int more = read_block(c, raw);
+        int more = read_more(c, raw, &head, &have_head, req->has_sink);
         if (more < 0)
             return -1;
-        if (!have_head && raw->len) {
-            int rc = parse_head(raw->data, &head);
-            if (rc < 0)
-                return -1;
-            have_head = rc == 0;
-        }
+        if (have_head && req->has_sink && head.status == 200)
+            return sink_body(c, raw, &head, req->sink, out);
         if (!more || (have_head && is_complete(raw, &head)))
             break;
     }
@@ -604,6 +665,8 @@ static int exchange(const HttpRequest *req, const Url *u, HttpResponse *out)
     Conn c;
     sb_t request = {0}, raw = {0};
     int rc = conn_open(&c, u, req->timeout_ms > 0 ? req->timeout_ms : DEFAULT_TIMEOUT_MS);
+    if (req->has_sink)
+        c.idle_ms = req->timeout_ms > 0 ? req->timeout_ms : DEFAULT_TIMEOUT_MS;
     if (rc == 0) {
         build_head(&request, req, u);
         rc = conn_write(&c, request.data, request.len);
@@ -611,7 +674,7 @@ static int exchange(const HttpRequest *req, const Url *u, HttpResponse *out)
     if (rc == 0 && req->body)
         rc = conn_write(&c, req->body, strlen(req->body));
     if (rc == 0)
-        rc = receive(&c, &raw, out);
+        rc = receive(&c, req, &raw, out);
     conn_close(&c);
     sb_free(&request);
     sb_free(&raw);

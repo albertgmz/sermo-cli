@@ -17,8 +17,10 @@ void tui_content_free(Screen *s)
         free(s->items[i].detail);
     }
     free(s->items);
-    for (size_t i = 0; i < s->nposts; i++)
+    for (size_t i = 0; i < s->nposts; i++) {
         free(s->posts[i].author);
+        attach_list_free(s->posts[i].files, s->posts[i].nfiles);
+    }
     free(s->posts);
     s->posts = NULL;
     s->nposts = 0;
@@ -318,6 +320,16 @@ static int load_chats(Tui *t, Screen *s)
     return load_items(t, s, "/api/v1/conversations?limit=20", chat_item);
 }
 
+/* One line per attachment under the text; the facts stay with the post for [o]. */
+static void add_files(sb_t *body, Post *added, const Json *post)
+{
+    added->nfiles = attach_list(post, &added->files);
+    for (size_t i = 0; i < added->nfiles; i++) {
+        sb_append(body, "\nAdjunto: ");
+        attach_label(&added->files[i], body);
+    }
+}
+
 /* In the body a post is an empty line for its header, its text and an empty line for the end of its frame. */
 static void add_post(Screen *s, const Json *post)
 {
@@ -331,6 +343,7 @@ static void add_post(Screen *s, const Json *post)
     sb_append(body, "\n");
     char *text = html_to_text(json_str(json_get(post, "bodyHtml")));
     sb_append_body(body, text);
+    add_files(body, added, post);
     sb_append(body, "\n");
     free(text);
 }

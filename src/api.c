@@ -33,28 +33,44 @@ void api_set_hint(Api *a, const char *hint)
     a->hint = hint;
 }
 
-int api_call(Api *a, const char *method, const char *path, const char *json_body, char **resp_body)
+/* Sends req, filled but for the URL and the credential, to path. */
+static int send_request(Api *a, const char *path, HttpRequest *req, char **resp_body)
 {
     sb_t url = {0};
     sb_appendf(&url, "%s%s", a->config.base_url, path);
     const char *credential = config_credential(&a->config);
-    HttpRequest req = {
-        .method = method,
-        .path_or_url = url.data,
-        .body = json_body,
-        .content_type = json_body ? "application/json" : NULL,
-        .auth_bearer = credential[0] ? credential : NULL,
-    };
+    req->path_or_url = url.data;
+    req->auth_bearer = credential[0] ? credential : NULL;
     HttpResponse res;
-    int rc = http_request(&req, &res);
+    int rc = http_request(req, &res);
     sb_free(&url);
     free(res.cookies);
     *resp_body = res.data;
-    return rc == 0 ? (int)res.status : -1;
+    return rc == 0 ? (int)res.status : rc;
+}
+
+int api_call(Api *a, const char *method, const char *path, const char *json_body, char **resp_body)
+{
+    HttpRequest req = {
+        .method = method,
+        .body = json_body,
+        .content_type = json_body ? "application/json" : NULL,
+    };
+    return send_request(a, path, &req, resp_body);
+}
+
+int api_download(Api *a, const char *path, int fd, char **resp_body)
+{
+    HttpRequest req = {.method = "GET", .has_sink = 1, .sink = fd};
+    return send_request(a, path, &req, resp_body);
 }
 
 void api_error(const Api *a, int status, const char *body, sb_t *error)
 {
+    if (status == -2) { /* the download could not be written: not the connection's fault */
+        sb_append(error, http_last_error());
+        return;
+    }
     if (status < 0) {
         sb_appendf(error, "Error de conexión: %s", http_last_error());
         return;

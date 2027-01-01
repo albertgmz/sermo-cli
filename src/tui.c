@@ -311,6 +311,7 @@ static const struct {
     {'>', next_page, 0},       {'?', show_help, 0},    {'/', start_search, 0},   {'n', next_post, 0},
     {'p', previous_post, 0},   {'c', tui_compose, 0},  {'R', tui_quote, 0},      {'e', tui_edit, 0},
     {'d', tui_delete, 0},      {'u', tui_open_unread, 0}, {'i', tui_sign_in, 0},
+    {'o', tui_open_attachment, 0},
 };
 
 static void handle_key(Tui *t, int key)

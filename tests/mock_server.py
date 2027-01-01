@@ -146,6 +146,59 @@ SEARCHES = {
     "q=lejos&limit=20": [{"post": {"id": 1521, "position": 21, "excerpt": "x"},
                           "thread": {"id": 15, "title": "Nuevo"}}],
 }
+# Attachments: the facts of each file, its bytes and how its download goes wrong. The url the facts carry is on
+# another host and must never be used; FILE_LOG has (path, Authorization) of every request under /api/v1/files.
+PHOTO = (bytes(range(256)) * 736)[:188393]
+BIG = (b"\0\1big" * (2 * 1024 * 1024))[:9 * 1024 * 1024 + 7]
+ELSEWHERE = {"url": "http://192.0.2.1:9"}
+FILE_LOG = []
+FILES = {}
+
+
+def add_file(fid, name, kind="image/jpeg", data=b"datos\0fin", mode=None):
+    FILES[fid] = {"name": name, "type": kind, "data": data, "mode": mode}
+
+
+add_file(191937, "foto.jpg", data=PHOTO)
+add_file(2, "datos.zip", "application/zip", b"PK\0\0" * 512)
+add_file(3, None, "image/png")
+add_file(4, "../evil")
+add_file(5, "a/b")
+add_file(6, "x\x1b[31m\ny\x7f.txt", "text/plain")
+add_file(7, "\u00f1" * 100 + ".jpeg")
+add_file(8, "..\\..\\.oculto")
+add_file(9, "grande.bin", "application/octet-stream", BIG)
+for fid, mode in ((10, "short"), (11, "longer"), (12, "chunked"), (13, "nolength"), (14, "stall")):
+    add_file(fid, "roto.jpg", mode=mode)
+for fid in (401, 403, 404):
+    add_file(fid, "no.jpg", mode=fid)
+add_file(15, "..", "text/html")
+
+
+def facts(fid, key="fileId"):
+    f = FILES[fid]
+    return {key: fid, "url": "%s/api/v1/files/%d" % (ELSEWHERE["url"], fid), "contentType": f["type"],
+            "byteSize": len(f["data"]), "width": None, "height": None, "filename": f["name"],
+            "thumbnailUrl": None, "widths": []}
+
+
+def attached(pid, text, *ids):
+    return dict(post(pid, pid % 10, text), attachments=[facts(i) for i in ids])
+
+
+def attachment_fixtures():
+    """Built on demand: ELSEWHERE is set once its server runs."""
+    FIXTURES.update({
+        "/api/v1/threads/20": {"thread": {"id": 20, "title": "Adjuntos", "replyCount": 2}},
+        "/api/v1/threads/20/posts": {"items": [
+            attached(2000, "una foto", 191937), attached(2001, "varios", 2, 3, 4), attached(2002, "nada")]},
+        "/api/v1/conversations/6": {"id": 6, "title": "Con foto", "messageCount": 1},
+        "/api/v1/conversations/6/messages": {"total": None, "items": [attached(600, "mira", 191937, 3)]},
+    })
+    SEARCHES["q=adjuntos&limit=20"] = [{"post": {"id": 2000, "excerpt": "x"},
+                                        "thread": {"id": 20, "title": "Adjuntos"}}]
+
+
 # (method, path) -> (status, response). Everything a test writes ends up in WRITES.
 ANSWERS = {
     ("POST", "/api/v1/nodes/44/threads"): (201, {"thread": {"id": 77}, "post": {"id": 770}}),
@@ -385,10 +438,52 @@ class Handler(BaseHTTPRequestHandler):
                   self.headers["User-Agent"], self.headers["Accept"]]
         self.send(200, "|".join(map(str, fields)).encode() + b"|" + body)
 
+    def file(self, rest):
+        fid, _, what = rest.partition("/")
+        FILE_LOG.append((self.path, self.headers["Authorization"]))
+        f = FILES.get(int(fid))
+        if self.headers["Authorization"] is not None and not self.authorized():
+            self.send_data(401, {"error": {"message": "unauthorized"}})
+        elif f is None or f["mode"] == 404:
+            self.send_data(404, {"error": {"message": "No encontrado"}})
+        elif what == "metadata":
+            self.send_data(200, facts(int(fid), "id"))
+        elif isinstance(f["mode"], int):
+            self.send_data(f["mode"], {"error": {"message": "unauthorized" if f["mode"] == 401 else "Sin acceso"}})
+        else:
+            self.file_bytes(f["data"], f["mode"])
+
+    def file_bytes(self, data, mode):
+        length = {"Content-Length": str(len(data))}
+        if mode == "short":
+            self.send(200, data[:-3], length)
+        elif mode == "longer":
+            self.send(200, data + b"mas", length)
+        elif mode == "chunked":
+            self.send(200, b"%x\r\n%s\r\n0\r\n\r\n" % (len(data), data), {"Transfer-Encoding": "chunked"})
+        elif mode == "nolength":
+            self.send(200, data, {})
+        elif mode == "stall":
+            self.send(200, data[:4], length)
+            self.wfile.flush()
+            time.sleep(60)
+        else:
+            self.send(200, data, length)
+
+    def drip(self, pieces, pause):
+        """pieces bytes, each one pause seconds after the one before."""
+        self.send(200, b"", {"Content-Length": str(pieces)})
+        for _ in range(pieces):
+            time.sleep(pause)
+            self.wfile.write(b"d")
+            self.wfile.flush()
+
     def do_GET(self):
         path, _, query = self.path.partition("?")
         if path.startswith("/test/"):
             self.edge_case(path[len("/test/"):])
+        elif path.startswith("/api/v1/files/"):
+            self.file(path[len("/api/v1/files/"):])
         elif path == "/api/v1/me" and AUTH["fail"] == "me":
             self.send_data(500, {"error": {"message": "Fallo"}})
         elif path == "/api/auth/device":
@@ -414,6 +509,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, b"", {"Content-Length": str(9 * 1024 * 1024)})
         elif name == "slow":
             time.sleep(3)
+        elif name == "binary":
+            self.file_bytes(bytes(range(256)) * 300, None)
+        elif name in ("cut", "longer", "sunk-chunked", "nolength"):
+            self.file_bytes(b"abc\0def", {"cut": "short", "sunk-chunked": "chunked"}.get(name, name))
+        elif name == "drip":
+            self.drip(6, 0.4)
+        elif name == "stall":
+            self.file_bytes(b"abcdefgh", "stall")
         elif name == "cookies":
             self.send_response(200)
             for cookie in ("a=1; Path=/", "b=; Path=/", "c=3; max-age=0", "__Secure-d=4=; Secure; Max-Age=60",
