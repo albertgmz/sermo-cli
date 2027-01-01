@@ -3,6 +3,8 @@
 
 #include <stddef.h>
 
+#define SERMO_VERSION "0.1"
+
 /* Growable, always NUL-terminated string buffer. Start from a zeroed struct. */
 typedef struct {
     char *data;

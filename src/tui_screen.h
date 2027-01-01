@@ -7,7 +7,10 @@
 
 #define STACK_MAX 16
 #define PAGE_SIZE 20
-#define NEED_KEY "Se necesita una clave API. Ejecuta: sermo login"
+#define SIGN_IN_HINT "Pulsa i para entrar"
+#define NEED_KEY "Se necesita iniciar sesión. " SIGN_IN_HINT
+/* Bytes of a secret typed on the prompt line. */
+#define SECRET_MAX 1024
 
 typedef enum { SCR_NONE, SCR_FORUMS, SCR_THREADS, SCR_THREAD, SCR_SEARCH, SCR_ALERTS, SCR_CHATS, SCR_CHAT, SCR_RECENT }
     Kind;
@@ -60,6 +63,9 @@ typedef struct Tui Tui;
 
 struct Tui {
     Api *api;
+    Config config;
+    char who[256]; /* name given to sign in, while the password is typed */
+    int secret;    /* the line being typed is not shown, and is wiped */
     int has_key, quit, help, colour;
     size_t help_top; /* first line of the help in view */
     int drop; /* ignore the rest of the keys already read */
@@ -85,6 +91,8 @@ int tui_push(Tui *t, Kind kind, long long id, const char *name, long long page);
 void tui_pop(Tui *t);
 /* Reads a line on the status row and hands it, trimmed, to submit. */
 void tui_ask(Tui *t, const char *label, void (*submit)(Tui *, const char *));
+/* Like tui_ask for a password: drawn masked, handed as typed and wiped. */
+void tui_ask_secret(Tui *t, const char *label, void (*submit)(Tui *, const char *));
 
 /* Loading (tui_load.c). */
 int tui_private(Kind kind);
@@ -113,5 +121,8 @@ void tui_compose(Tui *t); /* reply, new thread or new conversation */
 void tui_quote(Tui *t);
 void tui_edit(Tui *t);
 void tui_delete(Tui *t);
+
+/* Signing in (tui_login.c). */
+void tui_sign_in(Tui *t);
 
 #endif

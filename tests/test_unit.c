@@ -496,6 +496,93 @@ static void test_config(void)
     free(saved);
 }
 
+static void test_config_token(void)
+{
+    char root[] = "/tmp/sermo-test-XXXXXX";
+    char dir[600], path[700];
+    Config c;
+    CHECK(mkdtemp(root) != NULL);
+    snprintf(dir, sizeof dir, "%s/sermo", root);
+    snprintf(path, sizeof path, "%s/config", dir);
+    setenv("XDG_CONFIG_HOME", root, 1);
+
+    CHECK(config_clear_token() == 1);
+    CHECK(config_save_token("t1") == 0);
+    CHECK(mode_of(path) == 0600);
+    CHECK(config_load(&c) == 0);
+    CHECK_STR(c.token, "t1");
+    CHECK_STR(config_credential(&c), "t1");
+    CHECK(config_clear_token() == 0);
+    CHECK(access(path, F_OK) != 0);
+
+    /* The token is used before the key, and neither saving nor clearing it touches the key. */
+    CHECK(config_save_key("k1") == 0);
+    CHECK(config_load(&c) == 0);
+    CHECK_STR(config_credential(&c), "k1");
+    CHECK(config_save_token("t2") == 0);
+    CHECK(config_load(&c) == 0);
+    CHECK_STR(c.api_key, "k1");
+    CHECK_STR(config_credential(&c), "t2");
+    CHECK(config_clear_token() == 0);
+    CHECK(config_load(&c) == 0);
+    CHECK_STR(c.api_key, "k1");
+    /* A new key replaces a device login. */
+    CHECK(config_save_token("t3") == 0);
+    CHECK(config_save_key("k2") == 0);
+    CHECK(config_load(&c) == 0);
+    CHECK_STR(c.token, "");
+    CHECK_STR(c.api_key, "k2");
+
+    unlink(path);
+    rmdir(dir);
+    rmdir(root);
+}
+
+static void test_http_cookies(void)
+{
+    HttpRequest req = {.method = "GET", .path_or_url = "/test/cookies", .timeout_ms = 2000};
+    HttpResponse r = {0};
+    CHECK(http_request(&req, &r) == 0);
+    CHECK_STR(r.cookies, "a=1; __Secure-d=4=");
+    http_response_free(&r);
+
+    req.path_or_url = "/test/json";
+    CHECK(http_request(&req, &r) == 0);
+    CHECK(r.cookies == NULL);
+    http_response_free(&r);
+}
+
+static void test_http_login_headers(void)
+{
+    /* Line breaks would start another header. */
+    static const char bad[] = "x\r\nX-Injected: 1";
+    const HttpRequest broken[] = {
+        {.method = "GET", .path_or_url = "/test/json", .cookie = bad},
+        {.method = "GET", .path_or_url = "/test/json", .origin = bad},
+        {.method = "GET", .path_or_url = "/test/json", .user_agent = bad},
+    };
+    for (size_t i = 0; i < sizeof broken / sizeof broken[0]; i++) {
+        HttpResponse r = {0};
+        CHECK(http_request(&broken[i], &r) < 0 && r.data == NULL);
+    }
+    /* A cookie or a password never travels unencrypted to another host. */
+    const HttpRequest remote[] = {
+        {.method = "GET", .path_or_url = "http://192.0.2.1/", .cookie = "a=1"},
+        {.method = "POST", .path_or_url = "http://192.0.2.1/", .body = "{}", .secret = 1},
+    };
+    for (size_t i = 0; i < sizeof remote / sizeof remote[0]; i++) {
+        HttpResponse r = {0};
+        CHECK(http_request(&remote[i], &r) < 0);
+        CHECK(strstr(http_last_error(), "sin cifrar") != NULL);
+    }
+    HttpResponse r = {0};
+    HttpRequest post = {.method = "POST", .path_or_url = "/test/echo", .body = "x", .content_type = "t/x",
+                        .user_agent = "sermo-cli/9 (a; b c)", .secret = 1};
+    CHECK(http_request(&post, &r) == 0);
+    CHECK_STR(r.data, "POST|t/x|None|sermo-cli/9 (a; b c)|application/json|x");
+    http_response_free(&r);
+}
+
 static int get(const char *path, const char *bearer, HttpResponse *out)
 {
     HttpRequest req = {.method = "GET", .path_or_url = path, .auth_bearer = bearer, .timeout_ms = 2000};
@@ -924,6 +1011,7 @@ int main(void)
     test_thread_places();
     test_connect_share();
     test_config();
+    test_config_token();
     CHECK(http_global_init() == 0);
     if (getenv("SERMO_BASE_URL")) {
         test_http_status();
@@ -932,6 +1020,8 @@ int main(void)
         test_api();
         test_http_targets();
         test_http_cleartext_key();
+        test_http_cookies();
+        test_http_login_headers();
     } else {
         check(0, "SERMO_BASE_URL not set; run through make test", __LINE__);
     }

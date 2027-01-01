@@ -11,13 +11,18 @@ typedef struct {
     const char *body;
     const char *content_type;
     const char *auth_bearer;
-    int timeout_ms; /* 0 means 20 s */
+    const char *cookie;
+    const char *origin;
+    const char *user_agent; /* NULL means sermo/<version> */
+    int secret;             /* the body carries a password or a code: as private as a key */
+    int timeout_ms;         /* 0 means 20 s */
 } HttpRequest;
 
 typedef struct {
     char *data; /* NUL-terminated body */
     size_t len;
     long status;
+    char *cookies; /* "name=value; ..." from the Set-Cookie headers that are still live, or NULL */
 } HttpResponse;
 
 int http_global_init(void);

@@ -23,6 +23,9 @@ import mock_server
 
 BUILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build")
 EXPIRED = "Clave API inválida o revocada. Ejecuta: sermo login\n"
+ENDED = "La sesión ha terminado o caducado. "
+PASSWORD = mock_server.PASSWORD
+SIGNED_IN = "Sesión iniciada como tester\n"
 WHEN = "2026-01-02 03:04"
 
 
@@ -43,6 +46,7 @@ class Cli(unittest.TestCase):
     base = ""
 
     def setUp(self):
+        mock_server.reset_auth()
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.env = dict(os.environ, XDG_CONFIG_HOME=tmp.name, SERMO_BASE_URL=self.base)
@@ -54,7 +58,7 @@ class Cli(unittest.TestCase):
         return done.returncode, done.stdout, done.stderr
 
     def login(self):
-        self.assertEqual(self.run_cli("login", stdin="  good-key \n"),
+        self.assertEqual(self.run_cli("login", "--key", stdin="  good-key \n"),
                          (0, "Sesión iniciada como tester\n", ""))
 
     def expect(self, args, lines):
@@ -70,10 +74,149 @@ class Cli(unittest.TestCase):
 
     def test_login_refuses_bad_keys(self):
         for key in ("", "\n", "wrong\n", "two words\n", "k" * 300 + "\n"):
-            code, out, err = self.run_cli("login", stdin=key)
+            code, out, err = self.run_cli("login", "--key", stdin=key)
             self.assertEqual((code, out), (1, ""), key)
             self.assertTrue(err, key)
             self.assertFalse(os.path.exists(self.config), key)
+
+    def sign_in(self, name="tester", password=PASSWORD):
+        return self.run_cli("login", stdin=f"{name}\n{password}\n")
+
+    def saved(self):
+        if not os.path.exists(self.config):
+            return {}
+        with open(self.config, encoding="utf-8") as src:
+            return dict(line.split("=", 1) for line in src.read().splitlines())
+
+    def save(self, text):
+        os.makedirs(os.path.dirname(self.config), exist_ok=True)
+        with open(self.config, "w", encoding="utf-8") as out:
+            out.write(text)
+
+    def requests(self):
+        return [(method, path.split("?")[0][len("/api/"):]) for method, path, _, _ in mock_server.AUTH["log"]]
+
+    def test_password_login_saves_only_the_device_token(self):
+        for name, field in (("tester", "username"), ("tester@example.test", "email")):
+            mock_server.reset_auth()
+            self.assertEqual(self.sign_in(name), (0, SIGNED_IN, ""))
+            self.assertEqual(self.requests(), [
+                ("POST", "auth/sign-in/" + field), ("POST", "auth/device/code"), ("GET", "auth/device"),
+                ("POST", "auth/device/approve"), ("POST", "auth/device/token"), ("POST", "auth/sign-out")])
+            for method, path, headers, _ in mock_server.AUTH["log"]:
+                self.assertNotIn("Authorization", headers, path)
+                if "Cookie" in headers:
+                    self.assertEqual(headers["Origin"], self.base, path)
+            for path, headers in ((p, h) for _, p, h, _ in mock_server.AUTH["log"] if p.endswith(("code", "token"))):
+                self.assertRegex(headers["User-Agent"], r"^sermo-cli/0\.1 \(\w+/\w+; .+\)$", path)
+            self.assertEqual(mock_server.AUTH["sessions"], {})
+            self.assertEqual(self.saved(), {"token": "device-token-1"})
+            self.assertEqual(stat.S_IMODE(os.stat(self.config).st_mode), 0o600)
+            self.expect(["whoami"], ["tester"])
+            self.expect(["logout"], ["Sesión cerrada"])
+
+    def test_password_login_refusals(self):
+        wrong = "Usuario o contraseña incorrectos"
+        cases = (("tester", "nope", wrong), ("nadie", PASSWORD, wrong), ("a@b.test", PASSWORD, wrong),
+                 ("tester", PASSWORD.strip(), wrong), ("banned", "x", "bloqueada"),
+                 ("unconfirmed", "x", "confirmar el correo"), ("guessed", "x", "Demasiados intentos"),
+                 ("burst", "x", "Demasiados intentos"), ("robot", "x", "sermo login --web"),
+                 ("down", "x", "sermo login --web"))
+        for name, password, message in cases:
+            code, out, err = self.sign_in(name, password)
+            self.assertEqual((code, out), (1, ""), name)
+            self.assertIn(message, err, name)
+            self.assertNotIn(PASSWORD.strip(), err)
+            self.assertEqual(self.saved(), {}, name)
+
+    def test_password_login_needs_both_and_takes_no_cut_password(self):
+        for stdin in ("", "\n", "tester\n", "tester\n\n", "\nx\n", "tester\n" + "x" * 600 + "\n"):
+            code, out, err = self.run_cli("login", stdin=stdin)
+            self.assertEqual((code, out), (1, ""), stdin[:20])
+            self.assertTrue(err)
+            self.assertEqual(mock_server.AUTH["log"], [], stdin[:20])
+
+    def test_password_is_not_sent_in_cleartext_to_a_remote_host(self):
+        self.env["SERMO_BASE_URL"] = "http://192.0.2.1:9"
+        code, out, err = self.sign_in()
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("No se envía la contraseña por http:// sin cifrar; usa https://", err)
+
+    def test_failure_after_sign_in_closes_the_session_and_saves_nothing(self):
+        for step in ("code", "claim", "approve", "token", "me"):
+            mock_server.reset_auth()
+            mock_server.AUTH["fail"] = step
+            code, out, err = self.sign_in()
+            self.assertEqual((code, out), (1, ""), step)
+            self.assertIn("Error del servidor (500)", err, step)
+            self.assertEqual(self.requests()[-1] if step != "me" else self.requests()[-2],
+                             ("POST", "auth/sign-out"), step)
+            self.assertEqual((mock_server.AUTH["sessions"], mock_server.AUTH["tokens"]), ({}, set()), step)
+            self.assertEqual(self.saved(), {}, step)
+
+    def test_device_login_wins_over_the_api_key_and_keeps_it(self):
+        self.login()
+        self.assertEqual(self.sign_in(), (0, SIGNED_IN, ""))
+        self.assertEqual(self.saved(), {"api_key": "good-key", "token": "device-token-1"})
+        self.assertEqual(self.sign_in(), (0, SIGNED_IN, ""))
+        self.assertEqual(mock_server.AUTH["tokens"], {"device-token-2"})  # the old one was ended
+        mock_server.AUTH["tokens"].clear()
+        self.assertEqual(self.run_cli("whoami"), (1, "", ENDED + "Ejecuta: sermo login\n"))
+        self.assertEqual(self.run_cli("forums"), (1, "", ENDED + "Ejecuta: sermo login\n"))
+
+    def test_key_login_drops_the_device_login(self):
+        self.assertEqual(self.sign_in(), (0, SIGNED_IN, ""))
+        self.login()
+        self.assertEqual(self.saved(), {"api_key": "good-key"})
+        self.assertEqual(mock_server.AUTH["tokens"], set())
+
+    def test_logout_with_a_key_and_a_device_login_keeps_the_key(self):
+        self.login()
+        self.assertEqual(self.sign_in(), (0, SIGNED_IN, ""))
+        self.expect(["logout"], ["Sesión cerrada. La clave API guardada se mantiene"])
+        self.assertEqual(self.saved(), {"api_key": "good-key"})
+        self.assertEqual(mock_server.AUTH["tokens"], set())
+        self.expect(["logout"], ["Sesión cerrada"])
+        self.assertEqual(self.saved(), {})
+
+    def test_logout_of_an_ended_login_and_without_network(self):
+        self.save("token=ended\n")
+        self.expect(["logout"], ["Sesión cerrada"])
+        self.assertEqual(self.saved(), {})
+        self.save("token=device-token-9\n")
+        self.env["SERMO_BASE_URL"] = "http://127.0.0.1:1"
+        self.expect(["logout"], ["Sesión cerrada aquí, pero no se pudo avisar al foro: puede seguir abierta allí"])
+        self.assertEqual(self.saved(), {})
+
+    def test_web_login_shows_the_code_and_polls(self):
+        mock_server.AUTH["web"] = ["authorization_pending", "slow_down", "approve"]
+        began = time.monotonic()
+        code, out, err = self.run_cli("login", "--web")
+        self.assertGreaterEqual(time.monotonic() - began, 8)  # 1 s, 1 s, then 5 s more
+        self.assertEqual((code, err), (0, ""))
+        for text in (self.base + "/device?user_code=ABCD2345", self.base + "/device ", "ABCD2345", SIGNED_IN):
+            self.assertIn(text, out)
+        self.assertEqual(self.requests(), [("POST", "auth/device/code")] + [("POST", "auth/device/token")] * 3)
+        self.assertEqual(self.saved(), {"token": "device-token-1"})
+
+    def test_web_login_denied_or_expired(self):
+        for answer, message in (("access_denied", "denegado"), ("expired_token", "sermo login --web")):
+            mock_server.AUTH["web"] = [answer]
+            code, _, err = self.run_cli("login", "--web")
+            self.assertEqual(code, 1, answer)
+            self.assertIn(message, err)
+            self.assertEqual(self.saved(), {})
+
+    def test_web_login_can_be_left_with_ctrl_c(self):
+        with subprocess.Popen([os.path.join(BUILD, "sermo"), "login", "--web"], env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            out = b""
+            while b"Ctrl+C" not in out:
+                self.assertTrue(select.select([proc.stdout], [], [], 10)[0], out)
+                out += os.read(proc.stdout.fileno(), 4096)
+            proc.send_signal(signal.SIGINT)
+            self.assertEqual(proc.wait(10), -signal.SIGINT)
+        self.assertEqual(self.saved(), {})
 
     def test_base_url_without_scheme_is_rejected(self):
         os.makedirs(os.path.dirname(self.config))
@@ -221,7 +364,7 @@ class Cli(unittest.TestCase):
     def test_usage(self):
         bad = (["nope"], ["threads"], ["threads", "x"], ["threads", "1/../2"], ["thread", "10", "--page"],
                ["thread", "10", "--page", "0"], ["thread", "10", "--limit", "101"], ["search"],
-               ["login", "key"], ["forums", "extra"],
+               ["login", "key"], ["login", "--web", "x"], ["login", "--nope"], ["logout", "--web"], ["forums", "extra"],
                ["new-thread", "44"], ["new-thread", "x", "t"], ["reply"], ["send", "3", "text"],
                ["new-chat", "bob"], ["delete-post", "0"])
         for args in bad:
@@ -299,13 +442,15 @@ class Grid:
 class Terminal(unittest.TestCase):
     """A client running on a pseudo-terminal."""
 
-    def start(self, key=None, command="tui", editor=None, no_color="", refresh_ms=""):
+    def start(self, key=None, command="tui", editor=None, no_color="", refresh_ms="", token=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        if key:
+        mock_server.reset_auth()
+        self.config = os.path.join(tmp.name, "sermo", "config")
+        if key or token:
             os.mkdir(os.path.join(tmp.name, "sermo"))
-            with open(os.path.join(tmp.name, "sermo", "config"), "w", encoding="utf-8") as out:
-                out.write(f"api_key={key}\n")
+            with open(self.config, "w", encoding="utf-8") as out:
+                out.write(f"api_key={key}\n" if key else f"token={token}\n")
         env = dict(os.environ, XDG_CONFIG_HOME=tmp.name, SERMO_BASE_URL=Cli.base, LC_ALL="C")
         self.tmp = tmp.name
         self.reply = os.path.join(tmp.name, "reply")
@@ -327,7 +472,7 @@ class Terminal(unittest.TestCase):
         self.resize(24, 80)
         self.tty = termios.tcgetattr(self.slave)
         self.output = b""
-        self.proc = subprocess.Popen([os.path.join(BUILD, "sermo"), command], env=env, stdin=self.slave,
+        self.proc = subprocess.Popen([os.path.join(BUILD, "sermo"), *command.split()], env=env, stdin=self.slave,
                                      stdout=self.slave, stderr=self.slave, start_new_session=True)
         self.addCleanup(self.proc.wait)
         self.addCleanup(self.proc.kill)
@@ -559,7 +704,7 @@ class Tui(Terminal):
         self.start()
         self.see("Foro Libre")
         self.press(b"\r", "Normal")
-        self.press(b"c", "Se necesita una clave API")
+        self.press(b"c", "Se necesita iniciar sesión. Pulsa i para entrar")
         self.quit(b"qq")
 
     def test_private_screens(self):
@@ -578,20 +723,20 @@ class Tui(Terminal):
     def test_private_screens_without_key(self):
         self.start()
         self.see("Foro Libre")
-        self.press(UP + UP + UP + b"\r", "Se necesita una clave API. Ejecuta: sermo login")
-        self.press(b"b" + DOWN + b"\r", "Se necesita una clave API. Ejecuta: sermo login")
+        self.press(UP + UP + UP + b"\r", "Se necesita iniciar sesión. Pulsa i para entrar")
+        self.press(b"b" + DOWN + b"\r", "Se necesita iniciar sesión. Pulsa i para entrar")
         os.write(self.master, b"qq")
         self.finish()
 
     def test_revoked_key(self):
         self.start("revoked")
-        self.see(EXPIRED.strip())
+        self.see("Clave API inválida o revocada. Pulsa i para entrar")
         os.write(self.master, b"q")
         self.finish()
 
     def test_signals_at_the_key_prompt_restore_echo(self):
         for number in (signal.SIGINT, signal.SIGTERM):
-            self.start(command="login")
+            self.start(command="login --key")
             deadline = time.monotonic() + 10
             while termios.tcgetattr(self.slave)[3] & termios.ECHO and time.monotonic() < deadline:
                 self.read()
@@ -606,6 +751,110 @@ class Tui(Terminal):
             self.see("Foro Libre")
             self.proc.send_signal(number)
             self.finish(-number)
+
+
+class SignIn(Terminal):
+    """Signing in from a terminal and from inside the interface."""
+
+    def assert_kept_secret(self):
+        self.assertNotIn(PASSWORD.strip().encode(), self.output)
+        with open(self.config, encoding="utf-8") as src:
+            text = src.read()
+        self.assertEqual(text, "token=device-token-1\n")
+
+    def type_password(self, password=PASSWORD):
+        mark = self.press(b"i", "Usuario o correo: ")
+        self.press(b"tester\r", "Contraseña: ")
+        self.press(password.encode(), "*" * len(password))
+        return mark
+
+    def test_terminal_login_hides_the_password(self):
+        self.start(command="login")
+        self.see("Usuario o correo: ")
+        self.press(b"tester\n", "Contraseña: ")
+        self.assertFalse(termios.tcgetattr(self.slave)[3] & termios.ECHO)
+        self.press(PASSWORD.encode() + b"\n", "Sesión iniciada como tester")
+        self.assertEqual(self.proc.wait(10), 0)
+        self.assertEqual(termios.tcgetattr(self.slave), self.tty)
+        self.assert_kept_secret()
+
+    def test_signals_at_the_password_prompt_restore_echo(self):
+        self.start(command="login")
+        self.see("Usuario o correo: ")
+        self.press(b"tester\n", "Contraseña: ")
+        self.proc.send_signal(signal.SIGINT)
+        self.assertEqual(self.proc.wait(10), -signal.SIGINT)
+        self.assertEqual(termios.tcgetattr(self.slave), self.tty)
+
+    def test_guest_signs_in_from_the_forum_list(self):
+        self.start()
+        self.see("Foro Libre", "[?]Ayuda [i]Entrar [Enter]Abrir")
+        self.type_password()
+        self.press(b"\r", "Sesión iniciada como tester")
+        self.assertIn("/api/v1/nodes/unread", mock_server.READS)
+        self.assertNotIn(b"[i]Entrar", self.output[self.output.rindex("Sesión iniciada".encode()):])
+        self.press(UP * 3 + b"\r", "reply      Normal")
+        self.assert_kept_secret()
+        self.quit(b"qq")
+
+    def test_guest_signs_in_from_a_thread_and_stays_there(self):
+        self.start()
+        self.see("Foro Libre")
+        self.press(b"/dos\r", "Dos: x")
+        self.press(b"\r", "responde")
+        self.type_password()
+        self.press(b"\r", "Sesión iniciada como tester", "[c]Responder", "responde")
+        self.will_write("hola")
+        self.press(b"c", "¿Enviar? s/n")
+        self.press(b"s", "Enviado")
+        self.assertEqual(mock_server.WRITES[0][0], "POST")
+        self.press(b"b", "Dos: x")
+        self.quit(b"qq")
+
+    def test_a_screen_that_asked_for_the_login_reloads(self):
+        self.start()
+        self.see("Foro Libre")
+        self.press(UP * 3 + b"\r", "Pulsa i para entrar")
+        self.type_password()
+        self.press(b"\r", "reply      Normal", "Sesión iniciada como tester")
+        self.press(b"b", "Foro Libre")
+        self.quit(b"q")
+
+    def test_escape_cancels_and_a_failure_keeps_the_guest_reading(self):
+        self.start()
+        self.see("Foro Libre")
+        self.press(b"i", "Usuario o correo: ")
+        self.press(ESC, "Comando")
+        self.press(b"i", "Usuario o correo: ")
+        self.press(b"tester\r", "Contraseña: ")
+        self.press(b"abc", "***")
+        self.press(ESC, "Comando")
+        self.assertEqual(mock_server.AUTH["log"], [])
+        self.type_password("mala")
+        self.press(b"\r", "Usuario o contraseña incorrectos", "[i]Entrar")
+        self.press(b"\r", "Normal")
+        self.assertFalse(os.path.exists(self.config))
+        self.quit(b"qq")
+
+    def test_ended_login_can_sign_in_again(self):
+        self.start(token="ended")
+        self.see(ENDED + "Pulsa i para entrar")
+        self.type_password()
+        self.press(b"\r", "Sesión iniciada como tester", "Foro Libre")
+        self.assert_kept_secret()
+        self.quit(b"q")
+
+    def test_password_takes_accents_and_is_masked_per_character(self):
+        self.start()
+        self.see("Foro Libre")
+        self.press(b"i", "Usuario o correo: ")
+        self.press(b"tester\r", "Contraseña: ")
+        mark = self.press("øü€".encode(), "***")
+        self.press(b"\x7f", "**")
+        self.assertNotIn(b"****", self.output[mark:])
+        self.assertNotIn("ø".encode(), self.output[mark:])
+        self.press(ESC, "Comando")
+        self.quit(b"q")
 
 
 ON_RECENT = UP * 4 + b"\r"  # from the first forum up to [Recientes]
@@ -628,7 +877,7 @@ class Everyday(Terminal):
         self.see("[Recientes]")
         mark = self.press(ON_RECENT, "Nuevo", "Normal", "Autor", "alice", "Comando")
         self.assertNotIn(b"*", self.output[mark:])
-        self.press(b"u", "Se necesita una clave API")
+        self.press(b"u", "Se necesita iniciar sesión")
         self.press(b"\r", "#0 alice", "inicio")
         self.assertEqual(mock_server.WRITES, [])
         self.assertNotIn("/api/v1/nodes/unread", mock_server.READS)

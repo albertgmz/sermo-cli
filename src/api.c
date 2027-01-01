@@ -9,12 +9,14 @@
 
 struct Api {
     Config config;
+    const char *hint;
 };
 
 Api *api_new(const Config *c)
 {
     Api *a = xmalloc(sizeof *a);
     a->config = *c;
+    a->hint = "Ejecuta: sermo login";
     size_t n = strlen(a->config.base_url);
     while (n && a->config.base_url[n - 1] == '/')
         a->config.base_url[--n] = '\0';
@@ -26,20 +28,27 @@ void api_free(Api *a)
     free(a);
 }
 
+void api_set_hint(Api *a, const char *hint)
+{
+    a->hint = hint;
+}
+
 int api_call(Api *a, const char *method, const char *path, const char *json_body, char **resp_body)
 {
     sb_t url = {0};
     sb_appendf(&url, "%s%s", a->config.base_url, path);
+    const char *credential = config_credential(&a->config);
     HttpRequest req = {
         .method = method,
         .path_or_url = url.data,
         .body = json_body,
         .content_type = json_body ? "application/json" : NULL,
-        .auth_bearer = a->config.api_key[0] ? a->config.api_key : NULL,
+        .auth_bearer = credential[0] ? credential : NULL,
     };
     HttpResponse res;
     int rc = http_request(&req, &res);
     sb_free(&url);
+    free(res.cookies);
     *resp_body = res.data;
     return rc == 0 ? (int)res.status : -1;
 }
@@ -50,8 +59,9 @@ void api_error(const Api *a, int status, const char *body, sb_t *error)
         sb_appendf(error, "Error de conexión: %s", http_last_error());
         return;
     }
-    if (status == 401 && a->config.api_key[0]) {
-        sb_append(error, "Clave API inválida o revocada. Ejecuta: sermo login");
+    if (status == 401 && config_credential(&a->config)[0]) {
+        sb_appendf(error, "%s. %s",
+                   a->config.token[0] ? "La sesión ha terminado o caducado" : "Clave API inválida o revocada", a->hint);
         return;
     }
     Json *j = body ? json_parse(body, strlen(body)) : NULL;

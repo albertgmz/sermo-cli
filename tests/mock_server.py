@@ -176,6 +176,34 @@ READS = []
 PRIVATE = ("/api/v1/users", "/api/v1/me", "/api/v1/notifications", "/api/v1/conversations")
 
 
+# Sign-in and device login, with the shapes of /api/auth (Better Auth) and of the device grant.
+PASSWORD = " clave secreta "  # the spaces are part of it
+ACCOUNTS = ("tester", "tester@example.test")
+GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+USER_CODE, DEVICE_CODE = "ABCD2345", "device-code-0123456789-0123456789-abcdefgh"
+# Names that make the sign-in fail the way the server does.
+REFUSALS = {
+    "banned": (403, {"code": "ACCOUNT_BANNED", "message": "This account is banned."}),
+    "unconfirmed": (403, {"code": "EMAIL_NOT_VERIFIED", "message": "Email not verified"}),
+    "guessed": (429, {"code": "TOO_MANY_ATTEMPTS", "message": "Too many requests. Please try again later."}),
+    "burst": (429, {"message": "Too many requests. Please try again later."}),
+    "robot": (400, {"code": "TURNSTILE_REQUIRED", "message": "Complete the check."}),
+    "down": (503, {"code": "TURNSTILE_UNAVAILABLE", "message": "The check is unavailable."}),
+}
+# "web": the answers to the token polls of a code nobody approves by cookie; "approve" grants it.
+# "fail": the step that answers 500. "log": every request of the login (method, path, headers, body).
+AUTH = {}
+
+
+def reset_auth():
+    AUTH.clear()
+    AUTH.update(sessions={}, tokens=set(), claimed=None, approved=False, web=[], fail=None, log=[], issued=0,
+                interval=1)
+
+
+reset_auth()
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -195,9 +223,138 @@ class Handler(BaseHTTPRequestHandler):
     def send_data(self, status, data):
         self.send(status, json.dumps(data, separators=(",", ":")).encode())
 
+    def authorized(self):
+        auth = self.headers["Authorization"] or ""
+        return auth == "Bearer " + KEY or auth[len("Bearer "):] in AUTH["tokens"]
+
+    def session(self):
+        """The session named by the cookie, only with every live cookie and none of the expired ones."""
+        cookies = dict(c.split("=", 1) for c in (self.headers["Cookie"] or "").split("; ") if "=" in c)
+        if set(cookies) != {"__Secure-sermo.session_token", "sermo.session_data"}:
+            return None
+        token = cookies["__Secure-sermo.session_token"]
+        return token if token in AUTH["sessions"] else None
+
+    def origin_ok(self):
+        return self.headers["Origin"] == "http://" + self.headers["Host"]
+
+    def log_auth(self, raw):
+        body = json.loads(raw) if raw else None
+        AUTH["log"].append((self.command, self.path, dict(self.headers), body))
+        return body
+
+    def step_failed(self, step):
+        if AUTH["fail"] == step:
+            self.send_data(500, {"message": "boom"})
+        return AUTH["fail"] == step
+
+    def auth_post(self):
+        body = self.log_auth(self.rfile.read(int(self.headers["Content-Length"] or 0)))
+        path = self.path[len("/api/auth/"):]
+        if self.headers["Cookie"] and not self.origin_ok():
+            self.send_data(403, {"code": "INVALID_ORIGIN", "message": "Invalid origin"})
+        elif self.headers["Content-Type"] != "application/json":
+            self.send_data(415, {"code": "UNSUPPORTED_MEDIA_TYPE", "message": "JSON only"})
+        elif path in ("sign-in/username", "sign-in/email"):
+            self.sign_in(path.split("/")[1], body)
+        elif path == "device/code":
+            self.device_code(body)
+        elif path == "device/approve":
+            self.approve(body)
+        elif path == "device/token":
+            self.token(body)
+        elif path == "sign-out":
+            AUTH["sessions"].pop(self.session(), None)
+            self.send_data(200, {"success": True})
+        else:
+            self.send_data(404, {"message": "Not found"})
+
+    def sign_in(self, field, body):
+        who = body.get("email" if field == "email" else "username")
+        if who in REFUSALS:
+            self.send_data(*REFUSALS[who])
+        elif who not in ACCOUNTS or ("@" in who) != (field == "email") or body.get("password") != PASSWORD \
+                or body.get("rememberMe") is not False:
+            code = "INVALID_EMAIL_OR_PASSWORD" if field == "email" else "INVALID_USERNAME_OR_PASSWORD"
+            self.send_data(401, {"code": code, "message": "Invalid " + field + " or password"})
+        else:
+            token = "session-%d.signature%%3D" % len(AUTH["log"])
+            AUTH["sessions"][token] = who
+            self.send_session(token)
+
+    def send_session(self, token):
+        data = json.dumps({"redirect": False, "token": token}).encode()
+        self.send_response(200)
+        for cookie in ("__Secure-sermo.session_token=%s; Path=/; HttpOnly; Secure; SameSite=Lax" % token,
+                       "sermo.session_data=cached; Max-Age=300; Path=/; HttpOnly",
+                       "sermo.dont_remember=; Path=/; HttpOnly",
+                       "sermo.old=gone; Max-Age=0; Path=/"):
+            self.send_header("Set-Cookie", cookie)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+        self.close_connection = True
+
+    def cli_agent(self):
+        return (self.headers["User-Agent"] or "").startswith("sermo-cli/")
+
+    def device_code(self, body):
+        if body != {"client_id": "sermo-cli"} or not self.cli_agent():
+            self.send_data(400, {"error": "invalid_client", "error_description": "Invalid client ID"})
+        elif not self.step_failed("code"):
+            AUTH.update(claimed=None, approved=False)
+            page = "http://%s/device" % self.headers["Host"]
+            self.send_data(200, {"device_code": DEVICE_CODE, "user_code": USER_CODE, "verification_uri": page,
+                                 "verification_uri_complete": page + "?user_code=" + USER_CODE,
+                                 "expires_in": 1800, "interval": AUTH["interval"]})
+
+    def claim(self, query):
+        self.log_auth(b"")
+        if query != "user_code=" + USER_CODE:
+            self.send_data(400, {"error": "invalid_request", "error_description": "Invalid user code"})
+        elif not self.step_failed("claim"):
+            AUTH["claimed"] = self.session() or AUTH["claimed"]
+            self.send_data(200, {"user_code": USER_CODE, "status": "pending"})
+
+    def approve(self, body):
+        session = self.session()
+        if not session:
+            self.send_data(401, {"error": "unauthorized", "error_description": "Authentication required"})
+        elif body != {"userCode": USER_CODE} or AUTH["claimed"] != session:
+            self.send_data(403, {"error": "access_denied", "error_description": "Not the user who claimed it"})
+        elif not self.step_failed("approve"):
+            AUTH["approved"] = True
+            self.send_data(200, {"success": True})
+
+    def token(self, body):
+        if body != {"grant_type": GRANT, "device_code": DEVICE_CODE, "client_id": "sermo-cli"} \
+                or not self.cli_agent():
+            self.send_data(400, {"error": "invalid_grant", "error_description": "Invalid grant"})
+            return
+        if self.step_failed("token"):
+            return
+        state = AUTH["web"].pop(0) if AUTH["web"] else "approve" if AUTH["approved"] else "authorization_pending"
+        if state != "approve":
+            self.send_data(400, {"error": state, "error_description": state})
+            return
+        AUTH["issued"] += 1
+        token = "device-token-%d" % AUTH["issued"]
+        AUTH["tokens"].add(token)
+        self.send_data(200, {"access_token": token, "token_type": "Bearer", "expires_in": 7776000, "scope": ""})
+
+    def device_sign_out(self):
+        self.log_auth(self.rfile.read(int(self.headers["Content-Length"] or 0)))
+        auth = (self.headers["Authorization"] or "")[len("Bearer "):]
+        if auth in AUTH["tokens"]:
+            AUTH["tokens"].discard(auth)
+            self.send_data(200, {"ok": True})
+        else:
+            self.send_data(403 if auth == KEY else 401, {"error": {"message": "unauthorized"}})
+
     def write_api(self):
         raw = self.rfile.read(int(self.headers["Content-Length"] or 0))
-        if self.headers["Authorization"] != "Bearer " + KEY:
+        if not self.authorized():
             self.send_data(401, {"error": {"message": "unauthorized"}})
             return
         WRITES.append((self.command, self.path, json.loads(raw) if raw else None))
@@ -214,18 +371,28 @@ class Handler(BaseHTTPRequestHandler):
         self.write_api()
 
     def do_POST(self):
+        if self.path.startswith("/api/auth/"):
+            self.auth_post()
+            return
+        if self.path == "/api/v1/me/device-login/sign-out":
+            self.device_sign_out()
+            return
         if self.path.startswith("/api/"):
             self.write_api()
             return
         body = self.rfile.read(int(self.headers["Content-Length"]))
         fields = [self.command, self.headers["Content-Type"], self.headers["Authorization"],
                   self.headers["User-Agent"], self.headers["Accept"]]
-        self.send(200, "|".join(fields).encode() + b"|" + body)
+        self.send(200, "|".join(map(str, fields)).encode() + b"|" + body)
 
     def do_GET(self):
         path, _, query = self.path.partition("?")
         if path.startswith("/test/"):
             self.edge_case(path[len("/test/"):])
+        elif path == "/api/v1/me" and AUTH["fail"] == "me":
+            self.send_data(500, {"error": {"message": "Fallo"}})
+        elif path == "/api/auth/device":
+            self.claim(query)
         else:
             self.api(path, query)
 
@@ -247,6 +414,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, b"", {"Content-Length": str(9 * 1024 * 1024)})
         elif name == "slow":
             time.sleep(3)
+        elif name == "cookies":
+            self.send_response(200)
+            for cookie in ("a=1; Path=/", "b=; Path=/", "c=3; max-age=0", "__Secure-d=4=; Secure; Max-Age=60",
+                           "e=5;Max-Age=0", "nonsense"):
+                self.send_header("Set-Cookie", cookie)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
         elif name == "401":
             self.send_data(401, {"error": {"message": "no"}})
         else:
@@ -256,7 +432,7 @@ class Handler(BaseHTTPRequestHandler):
         auth = self.headers["Authorization"]
         private = path.startswith(PRIVATE)
         READS.append(path)
-        if auth not in (None, "Bearer " + KEY) or (private and auth is None):
+        if (auth is not None and not self.authorized()) or (private and auth is None):
             self.send_data(401, {"error": {"message": "unauthorized"}})
         elif path == "/api/v1/me":
             self.send_data(200, {"user": {"id": 1, "username": "tester"}})

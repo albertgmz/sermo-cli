@@ -7,11 +7,14 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include "mbedtls/platform_util.h"
+
 #include "api.h"
 #include "config.h"
 #include "html.h"
 #include "http.h"
 #include "json.h"
+#include "login.h"
 #include "tui.h"
 #include "util.h"
 #include "write.h"
@@ -54,9 +57,9 @@ static const Json *list_of(const Json *j, const char *name)
 
 static int need_key(const Ctx *x)
 {
-    if (x->config.api_key[0])
+    if (config_credential(&x->config)[0])
         return 1;
-    fputs("Se necesita una clave API. Ejecuta: sermo login\n", stderr);
+    fputs("Se necesita iniciar sesión. Ejecuta: sermo login\n", stderr);
     return 0;
 }
 
@@ -96,20 +99,6 @@ static void put_author(const Json *author, char sep)
 
 /* Commands ---------------------------------------------------------------- */
 
-/* Username of the key's owner (malloc'd), or NULL after printing why. */
-static char *current_user(const Ctx *x)
-{
-    Json *j = fetch(x, "/api/v1/me");
-    if (!j)
-        return NULL;
-    const char *name = json_str(json_get(json_get(j, "user"), "username"));
-    char *user = name ? str_oneline(name) : NULL;
-    if (!user)
-        fputs("Clave API inválida o revocada. Ejecuta: sermo login\n", stderr);
-    json_free(j);
-    return user;
-}
-
 static const int quit_signals[] = {SIGINT, SIGTERM, SIGHUP, SIGQUIT};
 #define QUIT_SIGNALS (sizeof quit_signals / sizeof quit_signals[0])
 static struct termios echo_state;
@@ -139,69 +128,96 @@ static void unguard_echo(const struct sigaction old[])
         sigaction(quit_signals[i], &old[i], NULL);
 }
 
-/* Reads one line without echoing it when stdin is a terminal. */
-static char *read_secret(char *buf, int size)
+/* One line of standard input, asked for on a terminal, where a hidden one is not echoed. NULL when there is
+ * none or it does not fit. */
+static char *read_line(const char *label, int hide, char *buf, int size)
 {
     struct sigaction old[QUIT_SIGNALS];
-    int tty = isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &echo_state) == 0;
-    if (tty) {
+    int tty = isatty(STDIN_FILENO);
+    int silenced = tty && hide && tcgetattr(STDIN_FILENO, &echo_state) == 0;
+    if (silenced) {
         struct termios silent = echo_state;
         silent.c_lflag &= ~(tcflag_t)ECHO;
         guard_echo(old);
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &silent);
-        fputs("Clave API: ", stderr);
     }
+    if (tty)
+        fputs(label, stderr);
     char *line = fgets(buf, size, stdin);
-    if (tty) {
+    if (silenced) {
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &echo_state);
         unguard_echo(old);
         fputs("\n", stderr);
     }
-    return line ? trim(line) : NULL;
+    if (!line || (!strchr(line, '\n') && !feof(stdin)))
+        return NULL;
+    line[strcspn(line, "\r\n")] = '\0';
+    return line;
 }
 
-static int valid_key(const char *key)
+static int ask_key(Config *c, char **user, sb_t *error)
 {
-    size_t n = strlen(key);
-    if (!n || n >= sizeof(((Config *)0)->api_key))
-        return 0;
-    for (size_t i = 0; i < n; i++)
-        if (key[i] <= ' ' || key[i] > '~')
-            return 0;
-    return 1;
+    char buf[1024];
+    char *key = read_line("Clave API: ", 1, buf, sizeof buf);
+    return login_key(c, key ? trim(key) : "", user, error);
+}
+
+static int ask_password(Config *c, char **user, sb_t *error)
+{
+    char name[256], password[513];
+    char *who = read_line("Usuario o correo: ", 0, name, sizeof name);
+    who = who ? trim(who) : NULL;
+    const char *secret = who && *who ? read_line("Contraseña: ", 1, password, sizeof password) : NULL;
+    int rc = -1;
+    if (secret && *secret)
+        rc = login_password(c, who, secret, user, error);
+    else
+        sb_append(error, "Usuario o contraseña vacíos o demasiado largos");
+    mbedtls_platform_zeroize(password, sizeof password);
+    return rc;
+}
+
+static void show_web_code(const char *url, const char *direct, const char *code)
+{
+    printf("Abre en el navegador: %s\no abre %s y escribe el código %s\n"
+           "Esperando aprobación (Ctrl+C para salir)...\n",
+           direct, url, code);
+    fflush(stdout);
 }
 
 static int cmd_login(Ctx *x)
 {
-    char buf[1024];
-    const char *key = read_secret(buf, sizeof buf);
-    if (!key || !valid_key(key)) {
-        fputs("Clave API vacía o no válida\n", stderr);
-        return 1;
-    }
-    strcpy(x->config.api_key, key);
-    api_free(x->api);
-    x->api = api_new(&x->config);
-    char *user = current_user(x);
-    if (!user)
-        return 1;
-    int rc = config_save_key(key);
+    const char *way = x->arg ? x->arg : "";
+    char *user = NULL;
+    sb_t error = {0};
+    int rc;
+    setvbuf(stdin, NULL, _IONBF, 0); /* no copy of what is typed stays in a stdio buffer */
+    if (strcmp(way, "--web") == 0)
+        rc = login_web(&x->config, show_web_code, &user, &error);
+    else if (strcmp(way, "--key") == 0)
+        rc = ask_key(&x->config, &user, &error);
+    else
+        rc = ask_password(&x->config, &user, &error);
     if (rc == 0)
         printf("Sesión iniciada como %s\n", user);
     else
-        fputs("No se pudo guardar la clave\n", stderr);
+        fprintf(stderr, "%s\n", error.data);
     free(user);
+    sb_free(&error);
     return rc != 0;
 }
 
 static int cmd_logout(Ctx *x)
 {
-    (void)x;
-    if (config_clear_key() < 0) {
-        fputs("No se pudo borrar la clave\n", stderr);
+    const char *said = "Sesión cerrada";
+    int device = x->config.token[0] != '\0';
+    if (device && login_end(&x->config) != 0)
+        said = "Sesión cerrada aquí, pero no se pudo avisar al foro: puede seguir abierta allí";
+    if ((device ? config_clear_token() : config_clear_key()) < 0) {
+        fputs("No se pudo borrar la sesión\n", stderr);
         return 1;
     }
-    puts("Sesión cerrada");
+    printf("%s%s\n", said, device && x->config.api_key[0] ? ". La clave API guardada se mantiene" : "");
     return 0;
 }
 
@@ -209,12 +225,16 @@ static int cmd_whoami(Ctx *x)
 {
     if (!need_key(x))
         return 1;
-    char *user = current_user(x);
-    if (!user)
-        return 1;
-    puts(user);
+    sb_t error = {0};
+    char *user = login_user(x->api, &error);
+    if (user)
+        puts(user);
+    else
+        fprintf(stderr, "%s\n", error.data);
+    int rc = !user;
     free(user);
-    return 0;
+    sb_free(&error);
+    return rc;
 }
 
 /* Fetches path and prints one row per element of "items". */
@@ -551,7 +571,7 @@ static int cmd_tui(Ctx *x)
 
 /* Arguments --------------------------------------------------------------- */
 
-typedef enum { ARG_NONE, ARG_ID, ARG_TEXT, ARG_ID_TITLE, ARG_TEXT_TITLE } ArgKind;
+typedef enum { ARG_NONE, ARG_WAY, ARG_ID, ARG_TEXT, ARG_ID_TITLE, ARG_TEXT_TITLE } ArgKind;
 
 typedef struct {
     const char *name;
@@ -561,7 +581,7 @@ typedef struct {
 } Command;
 
 static const Command commands[] = {
-    {"login", cmd_login, ARG_NONE, 0},    {"logout", cmd_logout, ARG_NONE, 0},
+    {"login", cmd_login, ARG_WAY, 0},    {"logout", cmd_logout, ARG_NONE, 0},
     {"whoami", cmd_whoami, ARG_NONE, 0},  {"forums", cmd_forums, ARG_NONE, 0},
     {"threads", cmd_threads, ARG_ID, 1},  {"thread", cmd_thread, ARG_ID, 1},
     {"search", cmd_search, ARG_TEXT, 0},  {"alerts", cmd_alerts, ARG_NONE, 0},
@@ -578,7 +598,7 @@ static const Command commands[] = {
 
 static int usage(void)
 {
-    fputs("Uso: sermo [login | logout | whoami | forums | threads <nodeId> | thread <threadId> |\n"
+    fputs("Uso: sermo [login [--web | --key] | logout | whoami | forums | threads <nodeId> | thread <threadId> |\n"
           "            search <texto> | alerts | chats | chat <conversationId> | tui]\n"
           "     threads, thread y chat admiten --page N y --limit N (1-100)\n"
           "     sermo new-thread <nodeId> <título> | reply <threadId> | edit <postId> |\n"
@@ -613,8 +633,18 @@ static int parse_options(Ctx *x, char **argv)
     return 1;
 }
 
+/* The optional argument of login. */
+static int parse_way(Ctx *x, char **argv)
+{
+    if (*argv && (strcmp(*argv, "--web") == 0 || strcmp(*argv, "--key") == 0))
+        x->arg = *argv++;
+    return !*argv;
+}
+
 static int parse_args(Ctx *x, const Command *cmd, char **argv)
 {
+    if (cmd->arg == ARG_WAY)
+        return parse_way(x, argv);
     if (cmd->arg != ARG_NONE) {
         x->arg = *argv;
         int is_id = cmd->arg == ARG_ID || cmd->arg == ARG_ID_TITLE;

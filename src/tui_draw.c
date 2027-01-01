@@ -40,7 +40,7 @@ static const struct {
     {"Esc, b, q", "atrás; q sale del programa en Foros"},
     {"u", "abrir el hilo en el primer mensaje no leído"},
     {"/", "buscar (en Foros)"},
-    {"r", "recargar"},
+    {"r i", "recargar; entrar con usuario y contraseña"},
     {"Escribir", NULL},
     {"c", "responder; hilo o chat nuevo en las listas"},
     {"R e d", "citar, editar, borrar el mensaje seleccionado"},
@@ -516,7 +516,7 @@ static void add_hints(const Tui *t, const Screen *s, sb_t *line)
         [SCR_THREAD] = " [c]Responder [R]Citar [e]Editar [d]Borrar",
         [SCR_CHAT] = " [c]Responder [R]Citar [e]Editar [d]Borrar",
     };
-    sb_appendf(line, "[?]Ayuda %s", keys[s->kind]);
+    sb_appendf(line, "[?]Ayuda %s%s", t->has_key ? "" : "[i]Entrar ", keys[s->kind]);
     if (s->pages > 1)
         sb_append(line, " [<>]Pág");
     if (t->has_key && s->kind < sizeof writing / sizeof writing[0] && writing[s->kind])
@@ -580,12 +580,29 @@ static void draw_idle(const Tui *t, const Layout *l, const Screen *s, Canvas *c)
     sb_free(&line);
 }
 
+/* What has been typed; a password shows one * per character. */
+static void draw_typed(const Tui *t, Canvas *c)
+{
+    const char *typed = t->input.data ? t->input.data : "";
+    if (!t->secret) {
+        canvas_print(c, ST_BRIGHT, typed);
+        return;
+    }
+    sb_t mask = {0};
+    sb_append(&mask, "");
+    for (; *typed; typed++)
+        if (((unsigned char)*typed & 0xC0) != 0x80)
+            sb_append(&mask, "*");
+    canvas_print(c, ST_BRIGHT, mask.data);
+    sb_free(&mask);
+}
+
 static void draw_prompt(const Tui *t, const Layout *l, const Screen *s, Canvas *c)
 {
     canvas_row(c, t->rows);
     if (t->prompt) {
         canvas_print(c, ST_PROMPT, t->prompt);
-        canvas_print(c, ST_BRIGHT, t->input.data ? t->input.data : "");
+        draw_typed(t, c);
         canvas_print(c, ST_BRIGHT, CURSOR);
     } else if (t->message.len) {
         int room = c->left - (int)utf8_width(t->message.data);

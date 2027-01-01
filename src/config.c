@@ -30,6 +30,11 @@ static void copy_value(char *dst, size_t size, const char *value)
         strcpy(dst, value);
 }
 
+const char *config_credential(const Config *c)
+{
+    return c->token[0] ? c->token : c->api_key;
+}
+
 static void parse_line(Config *c, char *line)
 {
     char *eq = strchr(line, '=');
@@ -42,6 +47,8 @@ static void parse_line(Config *c, char *line)
         copy_value(c->api_key, sizeof c->api_key, value);
     else if (strcmp(name, "base_url") == 0)
         copy_value(c->base_url, sizeof c->base_url, value);
+    else if (strcmp(name, "token") == 0)
+        copy_value(c->token, sizeof c->token, value);
 }
 
 /* Reads only the file: 0 found, 1 absent, <0 error. */
@@ -93,6 +100,12 @@ static int make_dirs(const char *dir)
     return rc;
 }
 
+/* An empty value is left out of the file. */
+static int put_field(FILE *f, const char *name, const char *value)
+{
+    return !value[0] || fprintf(f, "%s=%s\n", name, value) > 0;
+}
+
 static int write_temp(int fd, const Config *c)
 {
     FILE *f = fdopen(fd, "w");
@@ -100,11 +113,8 @@ static int write_temp(int fd, const Config *c)
         close(fd);
         return -1;
     }
-    int ok = 1;
-    if (c->api_key[0])
-        ok = fprintf(f, "api_key=%s\n", c->api_key) > 0;
-    if (c->base_url[0])
-        ok = fprintf(f, "base_url=%s\n", c->base_url) > 0 && ok;
+    int ok = put_field(f, "api_key", c->api_key) && put_field(f, "base_url", c->base_url) &&
+             put_field(f, "token", c->token);
     ok = fflush(f) == 0 && fsync(fd) == 0 && ok;
     return fclose(f) == 0 && ok ? 0 : -1;
 }
@@ -136,25 +146,52 @@ static int write_file(const Config *c)
     return rc;
 }
 
-int config_save_key(const char *key)
+static int save(const char *key, const char *token)
 {
     Config c;
-    if (read_file(&c) < 0 || strlen(key) >= sizeof c.api_key)
+    if (read_file(&c) < 0 || (key && strlen(key) >= sizeof c.api_key) || (token && strlen(token) >= sizeof c.token))
         return -1;
-    strcpy(c.api_key, key);
+    if (key) {
+        strcpy(c.api_key, key);
+        c.token[0] = '\0';
+    }
+    if (token)
+        strcpy(c.token, token);
     return write_file(&c);
 }
 
-int config_clear_key(void)
+int config_save_key(const char *key)
+{
+    return save(key, NULL);
+}
+
+int config_save_token(const char *token)
+{
+    return save(NULL, token);
+}
+
+/* Empties one of the credentials of the file; with nothing left the file goes. */
+static int clear(int token)
 {
     Config c;
     int rc = read_file(&c);
     if (rc != 0)
         return rc;
-    if (!c.api_key[0])
+    char *value = token ? c.token : c.api_key;
+    if (!value[0])
         return 1;
-    c.api_key[0] = '\0';
-    if (c.base_url[0])
+    value[0] = '\0';
+    if (c.api_key[0] || c.token[0] || c.base_url[0])
         return write_file(&c);
     return unlink(config_path()) == 0 ? 0 : -1;
+}
+
+int config_clear_key(void)
+{
+    return clear(0);
+}
+
+int config_clear_token(void)
+{
+    return clear(1);
 }

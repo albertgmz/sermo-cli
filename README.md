@@ -14,18 +14,30 @@ TLS is a vendored mbedTLS. No curl, no ncurses.
 
 ## Login
 
-Reading the forum works without an account. Writing, alerts and chats need an API key from
-<https://fcuba.net/account/api>:
+Reading the forum works without an account. Writing, alerts and chats need you to sign in, in one of three ways:
 
-    ./build/sermo login     # paste the key when asked (not echoed)
+    ./build/sermo login         # username or email, then password (not echoed)
+    ./build/sermo login --web   # approve a code in the browser; for accounts that sign in with Google
+    ./build/sermo login --key   # paste an API key from https://fcuba.net/account/api
     ./build/sermo logout
 
-The key is stored in `$XDG_CONFIG_HOME/sermo/config` (or `~/.config/...`) with mode 0600.
+Without a terminal, `login` reads two lines from standard input (name and password) and `login --key` one.
+In the terminal UI, `i` asks for the name and password.
+
+With a password or `--web` the client gets its own device token; the password is not kept, and the session opened
+to approve the token is closed at once. The token is listed in your account's security page as
+`sermo-cli · <host>`, lasts 90 days and ends with `logout`, a password change, "sign out everywhere" or a ban.
+A device login only has a member's permissions: no staff powers, and account settings and new terms have to be
+handled in the browser.
+
+The token (`token=`) and the API key (`api_key=`) are stored in `$XDG_CONFIG_HOME/sermo/config` (or
+`~/.config/...`) with mode 0600. With both, the token is used. `logout` ends and deletes the device login and keeps
+the API key; with only a key, it deletes the key. `login --key` replaces a device login.
 `SERMO_BASE_URL` (or `base_url` in the config file) points the client at another server.
 
-Security note: the key is sent only over `https://`, or over `http://` to a loopback host (`localhost`, `::1`,
-`127.0.0.0/8`) for local tests. The key goes to whatever `https://` host the base URL names, so only point it at
-a server you trust.
+Security note: the password, the token and the key are sent only over `https://`, or over `http://` to a loopback
+host (`localhost`, `::1`, `127.0.0.0/8`) for local tests. They go to whatever `https://` host the base URL names, so
+only point it at a server you trust.
 
 ## Commands
 
@@ -79,6 +91,7 @@ siendo un archivo privado tuyo.
 | `<` `>`              | Previous / next page                                         |
 | `/`                  | Search (from the forum list)                                 |
 | `r`                  | Reload                                                       |
+| `i`                  | Entrar con usuario y contraseña; `Esc` cancela               |
 | `?`                  | Ayuda completa; cualquier tecla la cierra (si no cabe, las de moverse la desplazan) |
 | `u`                  | Abrir el hilo en el primer mensaje no leído                  |
 | `n` `p`              | Seleccionar mensaje siguiente / anterior                     |
@@ -115,7 +128,7 @@ La interfaz imita a las BBS de los 80 y 90: marcos dobles, 16 colores y barra de
 - Enter en un resultado de búsqueda abre la página del mensaje encontrado y lo deja seleccionado.
 - Enter en una alerta abre su hilo, mensaje o conversación y la marca como leída. Las que apuntan a otra cosa
   (créditos, perfiles, recursos...) solo dan un aviso.
-- Con clave, los foros e hilos sin leer llevan `*`; ver un hilo lo marca como leído, y una conversación cuando su último
+- Con la sesión iniciada, los foros e hilos sin leer llevan `*`; ver un hilo lo marca como leído, y una conversación cuando su último
   mensaje llega a verse en pantalla. Una conversación se abre en el primer mensaje sin leer (o en el último). Sin
   cuenta no hay marcas y no se escribe nada.
 - La conversación abierta se actualiza sola cada 15 segundos (peticiones normales, sin WebSocket).
@@ -131,7 +144,7 @@ La interfaz imita a las BBS de los 80 y 90: marcos dobles, 16 colores y barra de
 
 ## Footprint
 
-Measured on Linux x86-64: binary 778 KiB (796,968 bytes); resident memory of the UI on a thread screen about 4 MB
+Measured on Linux x86-64: binary 790 KiB (809,256 bytes); resident memory of the UI on a thread screen about 4 MB
 (guest, over HTTPS).
 
 ## Known limits

@@ -8,6 +8,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "mbedtls/platform_util.h"
+
 #include "api.h"
 #include "term.h"
 #include "tui_screen.h"
@@ -214,6 +216,21 @@ void tui_ask(Tui *t, const char *label, void (*submit)(Tui *, const char *))
     t->submit = submit;
 }
 
+void tui_ask_secret(Tui *t, const char *label, void (*submit)(Tui *, const char *))
+{
+    tui_ask(t, label, submit);
+    /* All the room at once: growing would leave copies behind. */
+    t->input = (sb_t){.data = xmalloc(SECRET_MAX), .cap = SECRET_MAX};
+    t->input.data[0] = '\0';
+    t->secret = 1;
+}
+
+static void wipe(sb_t *secret)
+{
+    mbedtls_platform_zeroize(secret->data, secret->cap);
+    sb_free(secret);
+}
+
 static void erase_input(Tui *t)
 {
     sb_t *in = &t->input;
@@ -237,6 +254,16 @@ static void start_search(Tui *t)
         tui_ask(t, "Buscar: ", search);
 }
 
+static void submit_secret(Tui *t)
+{
+    sb_t typed = t->input;
+    t->input = (sb_t){0};
+    t->prompt = NULL;
+    t->secret = 0;
+    t->submit(t, typed.data);
+    wipe(&typed);
+}
+
 static void submit_prompt(Tui *t)
 {
     /* The handler may ask for something else, which reuses the input. */
@@ -246,18 +273,30 @@ static void submit_prompt(Tui *t)
     free(text);
 }
 
+static void cancel_prompt(Tui *t)
+{
+    if (t->secret)
+        wipe(&t->input);
+    t->secret = 0;
+    t->prompt = NULL;
+}
+
+static void type_byte(Tui *t, char byte)
+{
+    if (!t->secret || t->input.len + 2 <= t->input.cap)
+        sb_appendn(&t->input, &byte, 1);
+}
+
 static void prompt_key(Tui *t, int key)
 {
-    if (key == TUI_ESC) {
-        t->prompt = NULL;
-    } else if (key == '\r' || key == '\n') {
-        submit_prompt(t);
-    } else if (key == 127 || key == '\b') {
+    if (key == TUI_ESC)
+        cancel_prompt(t);
+    else if (key == '\r' || key == '\n')
+        (t->secret ? submit_secret : submit_prompt)(t);
+    else if (key == 127 || key == '\b')
         erase_input(t);
-    } else if (key >= ' ' && key < TUI_NONE) {
-        char byte = (char)key;
-        sb_appendn(&t->input, &byte, 1);
-    }
+    else if (key >= ' ' && key < TUI_NONE)
+        type_byte(t, (char)key);
 }
 
 static const struct {
@@ -271,7 +310,7 @@ static const struct {
     {'b', go_back, 0},         {'q', quit_or_back, 0}, {'r', refresh, 0},        {'<', previous_page, 0},
     {'>', next_page, 0},       {'?', show_help, 0},    {'/', start_search, 0},   {'n', next_post, 0},
     {'p', previous_post, 0},   {'c', tui_compose, 0},  {'R', tui_quote, 0},      {'e', tui_edit, 0},
-    {'d', tui_delete, 0},      {'u', tui_open_unread, 0},
+    {'d', tui_delete, 0},      {'u', tui_open_unread, 0}, {'i', tui_sign_in, 0},
 };
 
 static void handle_key(Tui *t, int key)
@@ -306,6 +345,7 @@ static int read_keys(Tui *t)
     t->drop = 0;
     for (size_t at = 0, used; at < (size_t)n && !t->quit && !t->drop; at += used)
         handle_key(t, tui_key(buf + at, (size_t)n - at, &used));
+    mbedtls_platform_zeroize(buf, sizeof buf); /* it may have held a password */
     return 1;
 }
 
@@ -352,8 +392,9 @@ int tui_run(const Config *c)
         return 1;
     }
     const char *no_color = getenv("NO_COLOR");
-    Tui t = {.api = api_new(c), .has_key = c->api_key[0] != '\0', .colour = !no_color || !*no_color,
-             .refresh_ms = refresh_interval()};
+    Tui t = {.api = api_new(c), .config = *c, .has_key = config_credential(c)[0] != '\0',
+             .colour = !no_color || !*no_color, .refresh_ms = refresh_interval()};
+    api_set_hint(t.api, SIGN_IN_HINT);
     tui_push(&t, SCR_FORUMS, 0, "", 1);
     select_first_forum(tui_current(&t));
     tui_render(&t);
@@ -362,6 +403,7 @@ int tui_run(const Config *c)
     while (t.depth)
         tui_pop(&t);
     sb_free(&t.message);
+    cancel_prompt(&t);
     sb_free(&t.input);
     api_free(t.api);
     return 0;

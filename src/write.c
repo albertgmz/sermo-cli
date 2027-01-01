@@ -42,7 +42,7 @@ const char *write_check(const char *text, size_t len, size_t max)
     return units > max ? "El texto es demasiado largo" : NULL;
 }
 
-static void put_string(sb_t *out, const char *s)
+void write_string(sb_t *out, const char *s)
 {
     sb_append(out, "\"");
     for (; *s; s++) {
@@ -69,13 +69,13 @@ char *write_json(const char *title, long long recipient, const char *body)
     sb_append(&out, "{");
     if (title) {
         sb_append(&out, "\"title\":");
-        put_string(&out, title);
+        write_string(&out, title);
         sb_append(&out, ",");
     }
     if (recipient)
         sb_appendf(&out, "\"recipientIds\":[%lld],", recipient);
     sb_append(&out, "\"body\":");
-    put_string(&out, body);
+    write_string(&out, body);
     sb_append(&out, "}");
     return out.data;
 }

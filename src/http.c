@@ -180,10 +180,21 @@ static int is_loopback(const char *host)
     return inet_pton(AF_INET, host, &v4) == 1 && ntohl(v4.s_addr) >> 24 == 127;
 }
 
-/* Whether sending this request would put the API key on the network unencrypted. */
-static int exposes_key(const HttpRequest *req, const Url *u)
+static const char *text_of(const char *s)
 {
-    return !u->tls && req->auth_bearer && req->auth_bearer[0] && !is_loopback(u->host);
+    return s ? s : "";
+}
+
+/* Why sending this request would put a credential on the network unencrypted, or NULL. */
+static const char *cleartext_refusal(const HttpRequest *req, const Url *u)
+{
+    if (u->tls || is_loopback(u->host))
+        return NULL;
+    if (req->secret)
+        return "No se envía la contraseña por http:// sin cifrar; usa https://";
+    if (text_of(req->auth_bearer)[0] || text_of(req->cookie)[0])
+        return "No se envía la clave por http:// sin cifrar; usa https://";
+    return NULL;
 }
 
 /* Connection -------------------------------------------------------------- */
@@ -366,19 +377,37 @@ static int conn_read(Conn *c, char *buf, size_t n)
 
 /* Request ----------------------------------------------------------------- */
 
-static int valid_request(const HttpRequest *req, const char *url)
+/* Whether s could end its header line and start another. */
+static int has_control(const char *s)
 {
-    const char *bearer = req->auth_bearer ? req->auth_bearer : "";
-    const char *type = req->content_type ? req->content_type : "";
-    if (has_control_or_space(req->method) || has_control_or_space(url) || has_control_or_space(bearer))
-        return 0;
-    return !strpbrk(type, "\r\n");
+    for (; s && *s; s++)
+        if ((unsigned char)*s < ' ' || *s == 0x7F)
+            return 1;
+    return 0;
 }
 
-static void build_request(sb_t *out, const HttpRequest *req, const Url *u)
+static int valid_request(const HttpRequest *req, const char *url)
+{
+    if (has_control_or_space(req->method) || has_control_or_space(url) ||
+        has_control_or_space(text_of(req->auth_bearer)) || has_control_or_space(text_of(req->origin)))
+        return 0;
+    return !has_control(req->content_type) && !has_control(req->cookie) && !has_control(req->user_agent);
+}
+
+static void add_header(sb_t *out, const char *name, const char *value)
+{
+    if (value && value[0])
+        sb_appendf(out, "%s: %s\r\n", name, value);
+}
+
+/* The request line and headers; the body is sent from where it is, so that no copy of it is made. */
+static void build_head(sb_t *out, const HttpRequest *req, const Url *u)
 {
     sb_appendf(out, "%s %s HTTP/1.1\r\nHost: %s\r\n", req->method, u->path, u->authority);
-    sb_append(out, "User-Agent: sermo/0.1\r\nAccept: application/json\r\nConnection: close\r\n");
+    add_header(out, "User-Agent", req->user_agent ? req->user_agent : "sermo/" SERMO_VERSION);
+    sb_append(out, "Accept: application/json\r\nConnection: close\r\n");
+    add_header(out, "Cookie", req->cookie);
+    add_header(out, "Origin", req->origin);
     if (req->auth_bearer && req->auth_bearer[0])
         sb_appendf(out, "Authorization: Bearer %s\r\n", req->auth_bearer);
     if (req->content_type)
@@ -386,8 +415,6 @@ static void build_request(sb_t *out, const HttpRequest *req, const Url *u)
     if (req->body)
         sb_appendf(out, "Content-Length: %zu\r\n", strlen(req->body));
     sb_append(out, "\r\n");
-    if (req->body)
-        sb_append(out, req->body);
 }
 
 /* Response ---------------------------------------------------------------- */
@@ -480,6 +507,43 @@ static int is_complete(const sb_t *raw, const Head *h)
     return done;
 }
 
+/* Whether the attributes of a cookie, from attr to the end of the line, expire it at once. */
+static int is_expired(const char *attr, const char *end)
+{
+    while (attr < end && *attr == ';') {
+        attr++;
+        attr += strspn(attr, " \t");
+        if (strncasecmp(attr, "Max-Age=", 8) == 0)
+            return strtoll(attr + 8, NULL, 10) <= 0;
+        attr += strcspn(attr, ";\r");
+    }
+    return 0;
+}
+
+static void add_cookie(sb_t *out, const char *value, const char *end)
+{
+    value += strspn(value, " \t");
+    size_t n = strcspn(value, ";\r");
+    const char *eq = memchr(value, '=', n);
+    if (!eq || eq == value || eq + 1 == value + n || is_expired(value + n, end))
+        return;
+    if (out->len)
+        sb_append(out, "; ");
+    sb_appendn(out, value, n);
+}
+
+/* The live cookies of a head that ends at end, where its blank line starts. */
+static char *collect_cookies(const char *head, const char *end)
+{
+    sb_t out = {0};
+    for (const char *p = strstr(head, "\r\n"); p < end; p = strstr(p, "\r\n")) {
+        p += 2;
+        if (strncasecmp(p, "Set-Cookie:", 11) == 0)
+            add_cookie(&out, p + 11, strstr(p, "\r\n"));
+    }
+    return out.data;
+}
+
 static int finish_body(const sb_t *raw, const Head *h, HttpResponse *out)
 {
     const char *body = raw->data + h->body;
@@ -497,7 +561,8 @@ static int finish_body(const sb_t *raw, const Head *h, HttpResponse *out)
     } else {
         sb_appendn(&data, body, h->length >= 0 ? (size_t)h->length : len);
     }
-    *out = (HttpResponse){.data = data.data, .len = data.len, .status = h->status};
+    *out = (HttpResponse){.data = data.data, .len = data.len, .status = h->status,
+                          .cookies = collect_cookies(raw->data, body - 4)};
     return 0;
 }
 
@@ -540,9 +605,11 @@ static int exchange(const HttpRequest *req, const Url *u, HttpResponse *out)
     sb_t request = {0}, raw = {0};
     int rc = conn_open(&c, u, req->timeout_ms > 0 ? req->timeout_ms : DEFAULT_TIMEOUT_MS);
     if (rc == 0) {
-        build_request(&request, req, u);
+        build_head(&request, req, u);
         rc = conn_write(&c, request.data, request.len);
     }
+    if (rc == 0 && req->body)
+        rc = conn_write(&c, req->body, strlen(req->body));
     if (rc == 0)
         rc = receive(&c, &raw, out);
     conn_close(&c);
@@ -569,8 +636,9 @@ int http_request(const HttpRequest *req, HttpResponse *out)
     char *url = full_url(req->path_or_url);
     Url u;
     int rc = valid_request(req, url) ? parse_url(url, &u) : fail("petición no válida", NULL);
-    if (rc == 0 && exposes_key(req, &u))
-        rc = fail("No se envía la clave por http:// sin cifrar; usa https://", NULL);
+    const char *refusal = rc == 0 ? cleartext_refusal(req, &u) : NULL;
+    if (refusal)
+        rc = fail(refusal, NULL);
     if (rc == 0)
         rc = exchange(req, &u, out);
     free(url);
@@ -580,5 +648,6 @@ int http_request(const HttpRequest *req, HttpResponse *out)
 void http_response_free(HttpResponse *r)
 {
     free(r->data);
+    free(r->cookies);
     *r = (HttpResponse){0};
 }

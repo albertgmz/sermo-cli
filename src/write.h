@@ -9,6 +9,8 @@
 
 /* NULL when text (len bytes, NUL-terminated) can be sent, otherwise why not. */
 const char *write_check(const char *text, size_t len, size_t max);
+/* Appends s as a quoted JSON string. */
+void write_string(sb_t *out, const char *s);
 /* Request body (malloc'd); title may be NULL and recipient 0 to leave them out. */
 char *write_json(const char *title, long long recipient, const char *body);
 /* Sends one write, once. >0 on success, 0 with a message in error. With id_from NULL success is 1; with "" or
