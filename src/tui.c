@@ -96,6 +96,8 @@ static void open_item(Tui *t)
     const Item *item = &s->items[s->sel];
     if (s->kind == SCR_ALERTS)
         tui_open_alert(t, item);
+    else if (item->opens == SCR_CHAT)
+        tui_open_chat(t, item->id, item->name);
     else if (item->opens != SCR_NONE && tui_push(t, item->opens, item->id, item->name, item->page))
         tui_select_post(t, item->post);
 }
@@ -321,6 +323,14 @@ static void select_first_forum(Screen *s)
             s->sel = i;
 }
 
+/* FCUBA_REFRESH_MS is only for the tests, so that they need not wait for a real poll. */
+static long long refresh_interval(void)
+{
+    const char *set = getenv("FCUBA_REFRESH_MS");
+    long long ms = set ? atoll(set) : 0;
+    return ms > 0 ? ms : 15000;
+}
+
 int tui_run(const Config *c)
 {
     if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
@@ -335,7 +345,8 @@ int tui_run(const Config *c)
         return 1;
     }
     const char *no_color = getenv("NO_COLOR");
-    Tui t = {.api = api_new(c), .has_key = c->api_key[0] != '\0', .colour = !no_color || !*no_color};
+    Tui t = {.api = api_new(c), .has_key = c->api_key[0] != '\0', .colour = !no_color || !*no_color,
+             .refresh_ms = refresh_interval()};
     tui_push(&t, SCR_FORUMS, 0, "", 1);
     select_first_forum(tui_current(&t));
     tui_render(&t);

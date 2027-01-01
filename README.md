@@ -90,8 +90,9 @@ La última línea muestra las teclas que sirven en la pantalla actual.
 - Enter en un resultado de búsqueda abre la página del mensaje encontrado y lo deja seleccionado.
 - Enter en una alerta abre su hilo, mensaje o conversación y la marca como leída. Las que apuntan a otra cosa
   (créditos, perfiles, recursos...) solo dan un aviso.
-- Con clave, los foros e hilos sin leer llevan `*`; ver un hilo o una conversación los marca como leídos. Sin cuenta
-  no hay marcas y no se escribe nada.
+- Con clave, los foros e hilos sin leer llevan `*`; ver un hilo lo marca como leído, y una conversación cuando su último
+  mensaje llega a verse en pantalla. Una conversación se abre en el primer mensaje sin leer (o en el último). Sin
+  cuenta no hay marcas y no se escribe nada.
 - La conversación abierta se actualiza sola cada 15 segundos (peticiones normales, sin WebSocket).
 - En hilos y conversaciones el título indica las líneas visibles (`12-31 de 240`) de la página actual.
 - Las cabeceras de los mensajes y las marcas van en color, salvo que `NO_COLOR` tenga algún valor.
@@ -111,8 +112,7 @@ Measured on Linux x86-64: binary 762 KiB (780,520 bytes); resident memory of the
 
 - Conversation messages cannot be edited or quoted; drafts kept after a failure are resent by hand.
 - Requests are synchronous; the UI waits while "Cargando..." is shown (20 s timeout).
-- Opening a conversation from the chat list or a conversation alert starts at its oldest page; the automatic refresh
-  follows new messages only when you are at the end of the last page.
+- The automatic refresh of a conversation follows new messages only when you are at the end of the last page.
 - `[Recientes]` is a single page of 20 threads.
 - No images or attachments, no mouse, no themes.
 - `fcuba threads` leaves the date column empty when the server sends no `bumpedAt`.

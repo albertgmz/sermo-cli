@@ -43,6 +43,7 @@ typedef struct {
     size_t sel, top;      /* sel: row of a list, or post of a reading screen */
     size_t lines;         /* of a reading screen, as last drawn */
     int bottom;           /* whether the last line was in view */
+    long long loaded_page; /* of the posts held, which lags page while another one loads */
     int unread;           /* the server says there is something new to mark read */
     long long read_position;
     long long loaded; /* tui_now() of the last fetch */
@@ -56,6 +57,7 @@ struct Tui {
     int has_key, quit, help, colour;
     int drop; /* ignore the rest of the keys already read */
     int rows, cols;
+    long long refresh_ms; /* between polls of an open conversation */
     sb_t message, input;
     const char *prompt; /* label while a line is being typed, else NULL */
     void (*submit)(Tui *, const char *);
@@ -91,6 +93,8 @@ long long tui_now(void); /* milliseconds, monotonic */
 void tui_select_post(Tui *t, long long id);
 void tui_open_alert(Tui *t, const Item *item);
 void tui_open_unread(Tui *t);
+/* Opens a conversation where its unread messages start. */
+void tui_open_chat(Tui *t, long long id, const char *name);
 void tui_mark_read(Tui *t);
 /* Refreshes an open conversation when it is due; 1 if the screen needs drawing. */
 int tui_tick(Tui *t);

@@ -367,8 +367,7 @@ static int cmd_thread(Ctx *x)
     snprintf(path, sizeof path, "/api/v1/threads/%lld/posts?page=%lld&limit=%lld", x->id, x->page, x->limit);
     Json *posts = fetch(x, path);
     const Json *thread = json_get(info, "thread");
-    /* Guests get no "total" for posts: count the opening post plus replies. */
-    long long total = json_int(json_get(thread, "replyCount")) + 1;
+    long long total = api_thread_places(thread);
     int rc = posts ? print_page(x, json_get(thread, "title"), total, posts, 1) : 1;
     json_free(posts);
     json_free(info);

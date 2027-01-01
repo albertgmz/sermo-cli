@@ -230,14 +230,14 @@ static void add_hints(const Tui *t, const Screen *s, sb_t *line)
         [SCR_SEARCH] = "Enter abrir · r · b atrás",
         [SCR_ALERTS] = "Enter abrir · r · b atrás",
         [SCR_CHATS] = "Enter abrir · r · b atrás",
-        [SCR_THREAD] = "n/p mensaje · g/G · r · b atrás",
+        [SCR_THREAD] = "n/p g/G · r · b atrás",
         [SCR_CHAT] = "n/p mensaje · g/G · r · b atrás",
     };
     static const char *const writing[] = {
         [SCR_THREADS] = " · c nuevo · u no leído",
         [SCR_RECENT] = " · u no leído",
         [SCR_CHATS] = " · c nuevo",
-        [SCR_THREAD] = " · c responder · R citar · e editar · d borrar",
+        [SCR_THREAD] = " · c resp · R citar · e edit · d borrar",
         [SCR_CHAT] = " · c responder · d borrar",
     };
     sb_appendf(line, "? ayuda · %s", keys[s->kind]);
@@ -267,9 +267,11 @@ void tui_render(Tui *t)
     read_size(t);
     if (t->help)
         draw_help(t, &frame);
-    else if (tui_is_text(s))
+    else if (tui_is_text(s)) {
         draw_text(t, s, &frame);
-    else
+        if (s->kind == SCR_CHAT)
+            tui_mark_read(t); /* read once its end is drawn; threads are marked on load */
+    } else
         draw_list(t, s, &frame);
     /* The title goes last: the position it shows comes from drawing the text. */
     draw_title(t, s, &frame);

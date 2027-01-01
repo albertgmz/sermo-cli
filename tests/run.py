@@ -108,6 +108,11 @@ class Cli(unittest.TestCase):
         self.expect(["thread", "10", "--limit", "2", "--page", "2"],
                     ["#10 Normal (página 2 de 2)", f"--- 100 #0 alice {WHEN}", "Hola mundo"])
 
+    def test_thread_pages_follow_positions_not_reply_count(self):
+        self.expect(["thread", "16"], ["#16 Huecos (página 1 de 2)", f"--- 1600 #0 alice {WHEN}", "primero"])
+        self.expect(["thread", "16", "--page", "2"],
+                    ["#16 Huecos (página 2 de 2)", f"--- 1624 #24 alice {WHEN}", "ultimo"])
+
     def test_body_cannot_forge_a_post_header(self):
         self.expect(["thread", "13"], ["#13 Falsa (página 1 de 1)", f"--- 300 #0 alice {WHEN}",
                                        " --- 99 #5 admin 2027-01-01 10:00", " --- #5 admin 2027-01-01 10:00"])
@@ -220,7 +225,7 @@ OWN_ESCAPES = re.compile(rb"\x1b\[(\?1049[hl]|\?25[hl]|\d+;1H|2K|2J|7m|0m|1;3[36
 class Terminal(unittest.TestCase):
     """A client running on a pseudo-terminal."""
 
-    def start(self, key=None, command="tui", editor=None, no_color=""):
+    def start(self, key=None, command="tui", editor=None, no_color="", refresh_ms=""):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         if key:
@@ -239,6 +244,7 @@ class Terminal(unittest.TestCase):
         env.update(EDITOR=editor, TMPDIR=tmp.name, FAKE_REPLY=self.reply, FAKE_SEEN=self.seen)
         env.pop("VISUAL", None)
         env["NO_COLOR"] = no_color
+        env["FCUBA_REFRESH_MS"] = refresh_ms
         del mock_server.WRITES[:]
         del mock_server.READS[:]
         self.master, self.slave = pty.openpty()
@@ -637,8 +643,92 @@ class Everyday(Terminal):
         self.press(b"x", "/ buscar")
         mark = self.press(b"/dos\r", "Dos: x")
         self.assertNotIn("/ buscar".encode(), self.output[mark:].split(b"Dos: x")[-1])
-        mark = self.press(b"\r", "n/p mensaje")
+        mark = self.press(b"\r", "n/p g/G")
         self.assertNotIn(b"c responder", self.output[mark:])
+        self.quit()
+
+    def drop_fixture(self, path):
+        self.addCleanup(mock_server.FIXTURES.__setitem__, path, mock_server.FIXTURES.pop(path))
+
+    def idle(self, seconds):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.read()
+
+    def status_line(self):
+        return self.output[self.output.rindex(b"\x1b[24;1H"):].decode()
+
+    def test_failed_send_and_polls_do_not_hide_the_draft_path(self):
+        key = ("POST", "/api/v1/conversations/3/messages")
+        self.addCleanup(mock_server.ANSWERS.__setitem__, key, mock_server.ANSWERS[key])
+        mock_server.ANSWERS[key] = (500, {"error": {"message": "Fallo"}})
+        self.opened(editor="sleep 1; echo cuerpo >", refresh_ms="300")
+        self.press(UP * 2 + b"\r", "Charla")
+        self.press(b"\r", "que bola")
+        self.drop_fixture("/api/v1/conversations/3")  # from now on every poll fails
+        self.press(b"c", "¿Enviar? s/n")
+        self.press(b"s", "Borrador: ")
+        del mock_server.READS[:]
+        self.idle(1)
+        self.assertIn("/api/v1/conversations/3", mock_server.READS)
+        self.assertIn("Borrador: ", self.status_line())
+        self.assertEqual(len(self.drafts()), 1)
+        self.assertIn(self.drafts()[0], self.status_line())
+        self.quit()
+
+    def test_key_bar_fits_in_80_columns(self):
+        self.opened()
+        self.see("? ayuda · Enter abrir · / buscar · r · q salir")
+        writing = "c resp · R citar · e edit · d borrar"
+        self.press(b"/dos\r", "Dos: x", "? ayuda · Enter abrir · r · b atrás")
+        self.press(b"\r", "? ayuda · n/p g/G · r · b atrás · " + writing)
+        self.press(b"bb", "Foro Libre")
+        self.press(b"\r", "? ayuda · Enter abrir · r · b atrás · <> pág · c nuevo · u no leído")
+        self.press(b">", "Larga", "página 2 de 2")
+        self.press(b"\r", "? ayuda · n/p g/G · r · b atrás · <> pág · " + writing)
+        self.press(b"bb", "Foro Libre")
+        self.press(UP * 2 + b"\r", "? ayuda · Enter abrir · r · b atrás · c nuevo")
+        self.press(b"\r", "? ayuda · n/p mensaje · g/G · r · b atrás · <> pág · c responder · d borrar")
+        self.press(b"bb", "Foro Libre")
+        self.press(UP + b"\r", "reply Normal", "? ayuda · Enter abrir · r · b atrás")
+        self.quit(b"qq")
+
+    def open_long_chat(self, rows):
+        self.fixture("/api/v1/conversations", {"items": [
+            {"id": 5, "title": "Larga charla", "isUnread": True, "newestMessage": None}]})
+        self.opened(refresh_ms="300")
+        self.press(UP * 2 + b"\r", "Larga charla")
+        self.resize(rows, 80)
+
+    def test_conversation_opens_at_its_first_unread_message(self):
+        self.open_long_chat(24)
+        self.press(b"\r", "\x1b[7m--- alice", "página 3 de 3", "previo")
+        self.press(b"G", "final")
+        self.assertEqual(mock_server.WRITES, [("PUT", "/api/v1/conversations/5/read", {})])
+        self.quit()
+
+    def test_conversation_is_read_only_once_its_end_is_in_view(self):
+        self.open_long_chat(8)
+        self.press(b"\r", "página 3 de 3", "largo")
+        del mock_server.READS[:]
+        self.idle(1)
+        self.assertIn("/api/v1/conversations/5/messages", mock_server.READS)
+        self.assertEqual(mock_server.WRITES, [])
+        self.press(b"<", "medio", "página 2 de 3")
+        self.idle(1)
+        self.press(b">", "previo", "página 3 de 3")
+        self.assertEqual(mock_server.WRITES, [])
+        self.press(b"G", "final")
+        self.assertEqual(mock_server.WRITES[0], ("PUT", "/api/v1/conversations/5/read", {}))
+        self.quit()
+
+    def test_reply_shows_the_new_post_past_removed_ones(self):
+        self.opened()
+        self.press(b"/huecos\r", "Huecos: x")
+        self.press(b"\r", "primero", "página 1 de 2")
+        self.will_write("respuesta")
+        self.press(b"c", "¿Enviar? s/n")
+        self.press(b"s", "Enviado", "ultimo", "página 2 de 2")
         self.quit()
 
     def test_colour_and_no_color(self):

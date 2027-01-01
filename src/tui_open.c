@@ -10,8 +10,6 @@
 #include "tui_screen.h"
 #include "write.h"
 
-#define REFRESH_MS 15000
-
 long long tui_now(void)
 {
     struct timespec now;
@@ -97,6 +95,23 @@ static int find_message(Tui *t, long long message, Place *place)
     return chat > 0;
 }
 
+/* The first unread message of a conversation, or the newest one; the first page if the server cannot tell. */
+static void find_unread(Tui *t, long long chat, Place *place)
+{
+    Json *j = fetch(t, "/api/v1/conversations/%lld/unread?limit=20", chat);
+    long long page = json_int(json_get(j, "page"));
+    *place = (Place){SCR_CHAT, chat, page > 0 ? page : 1, json_int(json_get(j, "messageId"))};
+    json_free(j);
+}
+
+void tui_open_chat(Tui *t, long long id, const char *name)
+{
+    Place place;
+    find_unread(t, id, &place);
+    if (tui_push(t, SCR_CHAT, id, name, place.page))
+        tui_select_post(t, place.post);
+}
+
 /* Where an alert leads; 0 with a message if nowhere. */
 static int locate(Tui *t, const Item *item, Place *place)
 {
@@ -113,7 +128,7 @@ static int locate(Tui *t, const Item *item, Place *place)
         *place = (Place){SCR_THREAD, id, 1, 0};
         return 1;
     case TARGET_CHAT:
-        *place = (Place){SCR_CHAT, id, 1, 0};
+        find_unread(t, id, place);
         return 1;
     default:
         tui_message(t, "No se puede abrir esta alerta");
@@ -196,10 +211,14 @@ static int mark_thread(Tui *t, Screen *s)
     return 1;
 }
 
+/* The server marks up to the newest message, so that one must have been drawn. */
 static int mark_chat(Tui *t, Screen *s)
 {
+    if (!s->bottom || s->loaded_page != s->pages)
+        return 0;
     char path[160];
     snprintf(path, sizeof path, "/api/v1/conversations/%lld/read", s->id);
+    s->unread = 0; /* sent once; the next fetch says again if there is something new */
     return put(t, path, "{}");
 }
 
@@ -224,6 +243,22 @@ static void keep_place(Screen *s, long long selected, int follow_newest)
             s->sel = i;
 }
 
+/* Loads the conversation; a reader at the end of the last page follows it onto a new one. */
+static int reload_following(Tui *t, Screen *s, int at_bottom)
+{
+    long long page = s->page;
+    int at_end = at_bottom && page == s->pages;
+    if (!tui_load(t, s))
+        return 0;
+    if (!at_end || s->pages <= page)
+        return 1;
+    s->page = s->pages;
+    if (tui_load(t, s))
+        return 1;
+    s->page = page;
+    return 0;
+}
+
 /* Fetches the open conversation again without "Cargando..." and without moving the reader. */
 static void refresh_chat(Tui *t)
 {
@@ -231,22 +266,16 @@ static void refresh_chat(Tui *t)
     long long selected = s->sel < s->nposts ? s->posts[s->sel].id : 0;
     int was_newest = s->sel + 1 >= s->nposts;
     int at_bottom = s->bottom;
-    long long page = s->page, pages = s->pages;
     sb_t message = t->message;
     t->message = (sb_t){0};
-    int ok = tui_load(t, s);
-    /* A reader at the end follows the conversation onto its new page. */
-    if (ok && at_bottom && page == pages && s->pages > page) {
-        s->page = s->pages;
-        ok = tui_load(t, s);
-        if (!ok)
-            s->page = page;
-    }
+    int ok = reload_following(t, s, at_bottom);
     if (ok) {
         keep_place(s, selected, at_bottom && was_newest);
         if (at_bottom)
             s->top = (size_t)-1;
-        tui_mark_read(t);
+    }
+    /* A waiting message, such as the path of a kept draft, outranks a failed poll. */
+    if (ok || message.len) {
         sb_free(&t->message);
         t->message = message;
     } else {
@@ -258,7 +287,7 @@ int tui_tick(Tui *t)
 {
     Screen *s = tui_current(t);
     long long now = tui_now();
-    if (s->kind != SCR_CHAT || t->prompt || !t->has_key || now - s->loaded < REFRESH_MS)
+    if (s->kind != SCR_CHAT || t->prompt || !t->has_key || now - s->loaded < t->refresh_ms)
         return 0;
     s->loaded = now;
     refresh_chat(t);

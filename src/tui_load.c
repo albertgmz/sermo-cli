@@ -309,8 +309,7 @@ static int load_thread(Tui *t, Screen *s)
     if (!info)
         return 0;
     const Json *thread = json_get(info, "thread");
-    /* Guests get no "total" for posts: count the opening post plus replies. */
-    long long total = json_int(json_get(thread, "replyCount")) + 1;
+    long long total = api_thread_places(thread);
     s->first_post = json_int(json_get(thread, "firstPostId"));
     s->unread = json_bool(json_get(thread, "isUnread"));
     const Json *read = json_get(thread, "readPosition");
@@ -331,6 +330,7 @@ static int load_chat(Tui *t, Screen *s)
     snprintf(path, sizeof path, "/api/v1/conversations/%lld/messages?order=oldest&page=%lld&limit=%d", s->id,
              s->page, PAGE_SIZE);
     s->unread = json_bool(json_get(info, "isUnread"));
+    s->loaded_page = s->page;
     int ok = fill_page(t, s, json_get(info, "title"), json_int(json_get(info, "messageCount")), path);
     json_free(info);
     return ok;
@@ -360,6 +360,7 @@ int tui_load(Tui *t, Screen *s)
     fresh.posts = NULL;
     fresh.nposts = 0;
     fresh.body = (sb_t){0};
+    fresh.bottom = 0; /* not drawn yet */
     if (!kinds[s->kind].load(t, &fresh)) {
         tui_content_free(&fresh);
         return 0;

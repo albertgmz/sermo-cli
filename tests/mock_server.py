@@ -80,7 +80,27 @@ FIXTURES.update({
 PAGE2["/api/v1/threads/15/posts"] = {"items": [
     {"id": 1520, "position": 20, "author": ALICE, "createdAt": WHEN, "bodyHtml": "<p>visto</p>"},
     {"id": 1521, "position": 21, "author": ALICE, "createdAt": WHEN, "bodyHtml": "<p>sin leer</p>"}]}
+# A thread with removed posts: positions reach 24 although it only counts 18 replies.
+def post(pid, position, text):
+    return {"id": pid, "position": position, "author": ALICE, "createdAt": WHEN, "bodyHtml": f"<p>{text}</p>"}
+
+
+FIXTURES.update({
+    "/api/v1/threads/16": {"thread": {"id": 16, "title": "Huecos", "replyCount": 18,
+                                      "lastPost": {"postId": 1624, "position": 24}}},
+    "/api/v1/threads/16/posts": {"items": [post(1600, 0, "primero")]},
+    # A long conversation whose first unread message is on its last page.
+    "/api/v1/conversations/5": {"id": 5, "title": "Larga charla", "messageCount": 43, "isUnread": True},
+    "/api/v1/conversations/5/messages": {"total": None, "items": [post(500, 0, "viejo")]},
+    "/api/v1/conversations/5/unread": {"conversationId": 5, "messageId": 541, "page": 3},
+})
+PAGE2["/api/v1/threads/16/posts"] = {"items": [post(1624, 24, "ultimo")]}
+PAGE2["/api/v1/conversations/5/messages"] = {"total": None, "items": [post(520, 0, "medio")]}
+PAGE3 = {"/api/v1/conversations/5/messages": {"total": None, "items": [
+    post(540, 0, "previo"), post(541, 0, "<br>".join(["largo"] * 12)), post(542, 0, "final")]}}
 SEARCHES = {
+    "q=huecos&limit=20": [{"post": {"id": 1600, "position": 0, "excerpt": "x"},
+                           "thread": {"id": 16, "title": "Huecos"}}],
     "q=falsa&limit=20": [{"post": {"id": 300, "excerpt": "x"}, "thread": {"id": 13, "title": "Falsa"}}],
     "q=dos&limit=20": [{"post": {"id": 140, "excerpt": "x"}, "thread": {"id": 14, "title": "Dos"}}],
     "q=lejos&limit=20": [{"post": {"id": 1521, "position": 21, "excerpt": "x"},
@@ -106,6 +126,8 @@ ANSWERS.update({
     ("PUT", "/api/v1/notifications/read"): (200, {"unreadCount": 0}),
     ("PUT", "/api/v1/threads/15/read"): (200, {"readPosition": 21}),
     ("PUT", "/api/v1/conversations/4/read"): (200, {"ok": True}),
+    ("PUT", "/api/v1/conversations/5/read"): (200, {"ok": True}),
+    ("POST", "/api/v1/threads/16/posts"): (201, {"id": 1624}),
 })
 WRITES = []
 READS = []
@@ -197,7 +219,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/v1/me":
             self.send_data(200, {"user": {"id": 1, "username": "tester"}})
         elif path in FIXTURES:
-            pages = PAGE2 if "page=2" in query.split("&") and path in PAGE2 else FIXTURES
+            asked = query.split("&")
+            pages = PAGE2 if "page=2" in asked and path in PAGE2 else FIXTURES
+            pages = PAGE3 if "page=3" in asked and path in PAGE3 else pages
             data = dict(pages[path])
             if path == "/api/v1/search":
                 data["query"] = query

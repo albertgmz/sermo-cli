@@ -15,6 +15,8 @@ int api_call(Api *a, const char *method, const char *path, const char *json_body
 void api_error(const Api *a, int status, const char *body, sb_t *error);
 /* GET returning parsed JSON; on failure NULL and a message for the user in error. */
 Json *api_get_json(Api *a, const char *path, sb_t *error);
+/* How many post positions a thread spans: removed posts keep theirs, so replyCount may fall short. */
+long long api_thread_places(const Json *thread);
 /* Number of pages: list "total" when present, otherwise fallback_total. */
 long long api_pages(const Json *list, long long fallback_total, long long limit);
 /* Raw author name; never NULL. */

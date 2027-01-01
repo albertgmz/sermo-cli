@@ -83,6 +83,12 @@ long long api_pages(const Json *list, long long fallback_total, long long limit)
     return total > 0 ? (total - 1) / limit + 1 : 1;
 }
 
+long long api_thread_places(const Json *thread)
+{
+    const Json *last = json_get(json_get(thread, "lastPost"), "position");
+    return json_int(json_type(last) == JSON_NUMBER ? last : json_get(thread, "replyCount")) + 1;
+}
+
 const char *api_author(const Json *author)
 {
     const char *name = json_str(json_get(author, "username"));
