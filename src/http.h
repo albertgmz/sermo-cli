@@ -17,9 +17,11 @@ typedef struct {
     int secret;             /* the body carries a password or a code: as private as a key */
     int timeout_ms;         /* 0 means 20 s */
     /* With has_sink, the body of a 200 goes to the descriptor sink as it arrives: it needs a Content-Length, has
-     * no size limit, and the timeout counts from the last byte received. */
+     * no size limit, and the timeout counts from the last byte received. A length other than sink_size is an error
+     * before anything is written. */
     int has_sink;
     int sink;
+    long long sink_size;
 } HttpRequest;
 
 typedef struct {

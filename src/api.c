@@ -59,9 +59,9 @@ int api_call(Api *a, const char *method, const char *path, const char *json_body
     return send_request(a, path, &req, resp_body);
 }
 
-int api_download(Api *a, const char *path, int fd, char **resp_body)
+int api_download(Api *a, const char *path, int fd, long long size, char **resp_body)
 {
-    HttpRequest req = {.method = "GET", .has_sink = 1, .sink = fd};
+    HttpRequest req = {.method = "GET", .has_sink = 1, .sink = fd, .sink_size = size};
     return send_request(a, path, &req, resp_body);
 }
 

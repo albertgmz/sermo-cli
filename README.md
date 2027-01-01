@@ -56,9 +56,9 @@ only point it at a server you trust.
 `thread` y `chat` muestran una línea por adjunto (`Adjunto 191937: foto.jpg (184 KB)`) y no descargan nada.
 `attachment` guarda el archivo en el directorio actual (`foto-1.jpg`, `foto-2.jpg`... si el nombre está ocupado) o en
 `PATH`, sin sobrescribir nunca, e imprime dónde. `open-attachment` abre imágenes (JPEG, PNG, GIF, WebP), vídeo (MP4,
-WebM, QuickTime), audio (MP3, M4A, Ogg, WAV), PDF y texto plano con `xdg-open` (`open` en macOS) desde una copia en
-`$XDG_CACHE_HOME/sermo` (o `~/.cache/sermo`), que se borra pasado un día en la siguiente apertura. Cualquier otro tipo,
-o sin sesión gráfica, se guarda y no se abre.
+WebM, QuickTime), audio (MP3, M4A, Ogg, WAV) y PDF con `xdg-open` (`open` en macOS) desde una copia en
+`$XDG_CACHE_HOME/sermo` (o `~/.cache/sermo`), que se borra pasado un día en la siguiente apertura. Cualquier otro tipo
+(también el texto), un archivo cuyos primeros bytes no son los de su tipo, o sin sesión gráfica, se guarda y no se abre.
 
 ## Escribir
 

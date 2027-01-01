@@ -14,7 +14,7 @@ void api_set_hint(Api *a, const char *hint);
 /* HTTP status, or <0 on transport error. *resp_body is malloc'd (NULL on error). */
 int api_call(Api *a, const char *method, const char *path, const char *json_body, char **resp_body);
 /* GET whose body, if the status is 200, goes to fd instead of *resp_body; otherwise like api_call. */
-int api_download(Api *a, const char *path, int fd, char **resp_body);
+int api_download(Api *a, const char *path, int fd, long long size, char **resp_body);
 /* Appends the message for a failed api_call or api_download (transport error or refusal). */
 void api_error(const Api *a, int status, const char *body, sb_t *error);
 /* GET returning parsed JSON; on failure NULL and a message for the user in error. */

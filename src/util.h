@@ -33,7 +33,10 @@ char *trim(char *s);
 char *urlencode(const char *s);
 /* Length of the valid UTF-8 sequence at the start of the NUL-terminated s, or 0 if it is invalid. */
 size_t utf8_valid(const char *s);
-/* Copy of s on one line: control characters become spaces, invalid bytes '?' (NULL gives ""). */
+/* Whether the valid UTF-8 sequence of n bytes at s turns the direction of the text or shows nothing. */
+int utf8_hidden(const char *s, size_t n);
+/* Copy of s on one line: control characters become spaces, invalid bytes '?', hidden characters are dropped
+ * (NULL gives ""). */
 char *str_oneline(const char *s);
 /* Decodes the first character of s (left > 0 bytes); *wc is -1 for an invalid byte. Returns its length. */
 size_t utf8_next(const char *s, size_t left, long *wc);

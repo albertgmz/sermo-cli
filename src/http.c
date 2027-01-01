@@ -613,10 +613,13 @@ static int sink_piece(int fd, const char *p, size_t n, long long *left)
 }
 
 /* Sends to fd the body that starts in raw, through a fixed buffer. */
-static int sink_body(Conn *c, const sb_t *raw, const Head *h, int fd, HttpResponse *out)
+static int sink_body(Conn *c, const sb_t *raw, const Head *h, const HttpRequest *req, HttpResponse *out)
 {
     if (h->chunked || h->length < 0)
         return fail("respuesta HTTP no válida", NULL);
+    if (h->length != req->sink_size)
+        return fail("el archivo no mide lo anunciado", NULL);
+    int fd = req->sink;
     char block[16384];
     long long left = h->length;
     int got = 0;
@@ -653,7 +656,7 @@ static int receive(Conn *c, const HttpRequest *req, sb_t *raw, HttpResponse *out
         if (more < 0)
             return -1;
         if (have_head && req->has_sink && head.status == 200)
-            return sink_body(c, raw, &head, req->sink, out);
+            return sink_body(c, raw, &head, req, out);
         if (!more || (have_head && is_complete(raw, &head)))
             break;
     }

@@ -136,6 +136,23 @@ size_t utf8_valid(const char *s)
     return n;
 }
 
+/* All of them take three bytes. Decoded here because mbrtowc depends on the locale. */
+int utf8_hidden(const char *s, size_t n)
+{
+    static const struct {
+        long first, last;
+    } hidden[] = {{0x200B, 0x200B}, {0x200E, 0x200F}, {0x202A, 0x202E},
+                  {0x2060, 0x2064}, {0x2066, 0x2069}, {0xFEFF, 0xFEFF}};
+    if (n != 3)
+        return 0;
+    const unsigned char *u = (const unsigned char *)s;
+    long cp = (long)(u[0] & 0x0F) << 12 | (long)(u[1] & 0x3F) << 6 | (u[2] & 0x3F);
+    for (size_t i = 0; i < sizeof hidden / sizeof hidden[0]; i++)
+        if (cp >= hidden[i].first && cp <= hidden[i].last)
+            return 1;
+    return 0;
+}
+
 /* Writes the clean form of the character at r to w; returns the bytes consumed. */
 static size_t clean_char(const char *r, char **w)
 {
@@ -150,6 +167,8 @@ static size_t clean_char(const char *r, char **w)
         *(*w)++ = ' ';
         return n;
     }
+    if (utf8_hidden(r, n))
+        return n;
     memmove(*w, r, n);
     *w += n;
     return n;

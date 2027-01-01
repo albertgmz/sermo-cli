@@ -959,6 +959,36 @@ static void test_invalid_utf8(void)
     CHECK_STR(date, "");
 }
 
+/* Characters that turn the direction of a text or show nothing go; the joiners of emoji stay. */
+static void test_hidden_characters(void)
+{
+    static const char *const dropped[] = {
+        "\xe2\x80\x8b", "\xe2\x80\x8e", "\xe2\x80\x8f", "\xe2\x80\xaa", "\xe2\x80\xae", "\xe2\x81\xa0",
+        "\xe2\x81\xa4", "\xe2\x81\xa6", "\xe2\x81\xa9", "\xef\xbb\xbf",
+    };
+    /* U+200A, U+200C, U+200D, U+2010, U+202F, U+2065, U+206A, and a family of emoji */
+    static const char *const kept[] = {
+        "\xe2\x80\x8a", "\xe2\x80\x8c", "\xe2\x80\x8d", "\xe2\x80\x90", "\xe2\x80\xaf", "\xe2\x81\xa5",
+        "\xe2\x81\xaa", "\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7",
+    };
+    for (size_t i = 0; i < sizeof dropped / sizeof dropped[0] + sizeof kept / sizeof kept[0]; i++) {
+        int gone = i < sizeof dropped / sizeof dropped[0];
+        const char *c = gone ? dropped[i] : kept[i - sizeof dropped / sizeof dropped[0]];
+        char in[64], want[64];
+        snprintf(in, sizeof in, "a%sb", c);
+        snprintf(want, sizeof want, "a%sb", gone ? "" : c);
+        char *line = str_oneline(in);
+        char *text = html_to_text(in);
+        check_str(line, want, 5000 + (int)i);
+        check_str(text, want, 5100 + (int)i);
+        free(line);
+        free(text);
+    }
+    char *text = html_to_text("a&#x202E;b&#8203;c&#x200D;d<img alt=\"e&#x2066;f\">");
+    CHECK_STR(text, "abc\xe2\x80\x8d" "d[imagen: ef]");
+    free(text);
+}
+
 static void test_connect_share(void)
 {
     CHECK(http_connect_share(20000, 1) == 20000);
@@ -994,7 +1024,10 @@ static void test_attach_names(void)
         {"foto.jpg", "foto.jpg"},     {"../evil", "evil"},         {"a/b", "b"},
         {"..\\..\\.oculto", "oculto"}, {"x\x1b\ny.txt", "x  y.txt"}, {NULL, "adjunto-7"},
         {"", "adjunto-7"},            {"..", "adjunto-7"},         {"a/", "adjunto-7"},
-        {" . .bashrc ", "bashrc"},    {"mal\xc3.txt", "mal?.txt"},
+        {" . .bashrc ", "bashrc"},    {"mal\xc3.txt", "mal?.txt"},  {"-rf", "rf"},
+        {"--x.sh", "x.sh"},           {"- .-a", "a"},              {"---", "adjunto-7"},
+        {"a-b.txt", "a-b.txt"},       {"\xe2\x80\xae\xef\xbb\xbf", "adjunto-7"},
+        {"\xe2\x80\x8b-rf", "rf"},
     };
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         char *name = attach_name(cases[i].in, 7);
@@ -1042,7 +1075,7 @@ static void test_attach_sizes(void)
 static void test_attach_parse(void)
 {
     Json *j = parse("{\"attachments\":[{\"fileId\":5,\"byteSize\":2,\"contentType\":\"video/quicktime\","
-                    "\"filename\":\"v.exe\"},{\"id\":6,\"contentType\":\"text/html\"},{\"fileId\":\"x\"}]}");
+                    "\"filename\":\"v.exe\"},{\"id\":6,\"contentType\":\"text/plain\"},{\"fileId\":\"x\"}]}");
     Attachment *files;
     size_t n = attach_list(j, &files);
     CHECK(n == 2);
@@ -1054,9 +1087,10 @@ static void test_attach_parse(void)
     json_free(j);
 }
 
-static int sunk(const char *path, int fd, HttpResponse *r)
+static int sunk(const char *path, long long size, int fd, HttpResponse *r)
 {
-    HttpRequest req = {.method = "GET", .path_or_url = path, .timeout_ms = 1000, .sink = fd, .has_sink = 1};
+    HttpRequest req = {.method = "GET", .path_or_url = path, .timeout_ms = 1000, .sink = fd, .has_sink = 1,
+                       .sink_size = size};
     return http_request(&req, r);
 }
 
@@ -1066,26 +1100,35 @@ static void test_http_sink(void)
                                          "/test/stall"};
     HttpResponse r = {0};
     FILE *f = tmpfile();
-    CHECK(f && sunk("/test/binary", fileno(f), &r) == 0);
+    CHECK(f && sunk("/test/binary", 76800, fileno(f), &r) == 0);
     CHECK(r.status == 200 && r.len == 76800);
     http_response_free(&r);
     static unsigned char got[80000];
     CHECK(f && fseek(f, 0, SEEK_SET) == 0 && fread(got, 1, sizeof got, f) == 76800);
     CHECK(got[0] == 0 && got[255] == 255 && got[76799] == 255);
     /* Longer in all than the timeout, but never that long without a byte. */
-    CHECK(sunk("/test/drip", fileno(f), &r) == 0 && r.len == 6);
+    CHECK(sunk("/test/drip", 6, fileno(f), &r) == 0 && r.len == 6);
     http_response_free(&r);
     for (size_t i = 0; i < sizeof broken / sizeof broken[0]; i++) {
-        check(sunk(broken[i], fileno(f), &r) == -1, broken[i], __LINE__);
+        long long size = strcmp(broken[i], "/test/stall") == 0 ? 8 : 7;
+        check(sunk(broken[i], size, fileno(f), &r) == -1, broken[i], __LINE__);
         CHECK(http_last_error()[0] != '\0' && r.data == NULL);
     }
-    CHECK(sunk("/test/401", fileno(f), &r) == 0 && r.status == 401);
+    CHECK(sunk("/test/401", 7, fileno(f), &r) == 0 && r.status == 401);
     CHECK_STR(r.data, "{\"error\":{\"message\":\"no\"}}");
     http_response_free(&r);
     fclose(f);
+    FILE *empty = tmpfile(); /* another length than expected: nothing is written */
+    static const long long other[] = {0, 76799, 76801};
+    for (size_t i = 0; i < sizeof other / sizeof other[0]; i++) {
+        CHECK(empty && sunk("/test/binary", other[i], fileno(empty), &r) == -1);
+        CHECK_STR(http_last_error(), "el archivo no mide lo anunciado");
+    }
+    CHECK(empty && fseek(empty, 0, SEEK_END) == 0 && ftell(empty) == 0);
+    fclose(empty);
     int full = open("/dev/full", O_WRONLY); /* Linux only */
     if (full >= 0) {
-        CHECK(sunk("/test/binary", full, &r) == -2);
+        CHECK(sunk("/test/binary", 76800, full, &r) == -2);
         CHECK(strstr(http_last_error(), "No se pudo escribir") != NULL);
         close(full);
     }
@@ -1119,6 +1162,7 @@ int main(void)
     test_attach_names();
     test_attach_sizes();
     test_attach_parse();
+    test_hidden_characters();
     test_connect_share();
     test_config();
     test_config_token();

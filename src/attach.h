@@ -16,7 +16,7 @@ typedef struct {
 typedef enum {
     ATTACH_OPENED,     /* the opener has the cached file */
     ATTACH_SAVED,      /* not to be opened: saved in the directory */
-    ATTACH_NOT_OPENED, /* cached, but the opener did not run */
+    ATTACH_NOT_OPENED, /* the opener did not run, or the file does not start like its type: it is at *path */
     ATTACH_FAILED      /* the reason is in error */
 } AttachResult;
 

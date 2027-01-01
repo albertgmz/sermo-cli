@@ -1416,6 +1416,26 @@ def opened(env, count):
         time.sleep(0.05)
 
 
+# The first bytes that each type the opener gets must have.
+SIGNATURES = (
+    ("image/jpeg", "jpg", b"\xff\xd8\xff\xe0"), ("image/png", "png", b"\x89PNG\r\n\x1a\n"),
+    ("image/gif", "gif", b"GIF87a"), ("image/gif", "gif", b"GIF89a"),
+    ("image/webp", "webp", b"RIFF\x24\0\0\0WEBP"), ("video/mp4", "mp4", b"\0\0\0\x20ftypisom"),
+    ("video/webm", "webm", b"\x1a\x45\xdf\xa3"), ("video/quicktime", "mov", b"\0\0\0\x14ftypqt  "),
+    ("audio/mpeg", "mp3", b"ID3\x04"), ("audio/mpeg", "mp3", b"\xff\xf2"), ("audio/mpeg", "mp3", b"\xff\xf3"),
+    ("audio/mpeg", "mp3", b"\xff\xfa"), ("audio/mpeg", "mp3", b"\xff\xfb"),
+    ("audio/mp4", "m4a", b"\0\0\0\x20ftypM4A "), ("audio/ogg", "ogg", b"OggS"),
+    ("audio/wav", "wav", b"RIFF\x24\0\0\0WAVE"), ("application/pdf", "pdf", b"%PDF-"),
+)
+# Declared as one type, but something else.
+IMPOSTORS = (
+    ("image/png", b"<!DOCTYPE html><script>alert(1)</script>"), ("image/png", b"#!/bin/sh\nrm -rf x\n"),
+    ("image/png", b"MZ\x90\0\x03\0\0\0"), ("image/png", b"%!PS-Adobe-3.0\n"), ("image/png", b"PK\x03\x04" * 4),
+    ("video/mp4", b"%!PSftypisom\n"), ("image/webp", b"RIFF\x24\0\0\0WAVE"), ("image/png", b"\x89PNG"),
+    ("video/quicktime", b"\0\0\0\x14fty"), ("audio/mpeg", b"\xff\xf1"), ("image/jpeg", b""),
+)
+
+
 class Attachments(unittest.TestCase):
     """The lines per attachment, attachment and open-attachment."""
 
@@ -1474,7 +1494,7 @@ class Attachments(unittest.TestCase):
     def test_names_from_the_server_are_made_safe(self):
         for fid, name in ((4, "evil"), (5, "b"), (6, "x [31m y .txt"), (7, "\u00f1" * 57 + ".jpeg"), (8, "oculto"),
                           (3, "adjunto-3"), (15, "adjunto-15")):
-            self.assertEqual(self.save(fid, name), b"datos\0fin", fid)
+            self.assertEqual(self.save(fid, name), mock_server.FILES[fid]["data"], fid)
         self.assertEqual(len(os.listdir(self.work)), 7)
 
     def test_taken_names_get_a_number(self):
@@ -1492,7 +1512,7 @@ class Attachments(unittest.TestCase):
         target = os.path.join(self.dirs["home"], "mio.bin")
         self.assertEqual(self.run_cli("attachment", "191937", "--out", target), (0, target + "\n", ""))
         self.assertEqual(read_bytes(target), mock_server.PHOTO)
-        self.assertEqual(self.save(3, "aqui", "--out", "aqui"), b"datos\0fin")
+        self.assertEqual(self.save(3, "aqui", "--out", "aqui"), mock_server.FILES[3]["data"])
         del mock_server.FILE_LOG[:]
         self.assertEqual(self.run_cli("attachment", "3", "--out", target), (1, "", f"Ya existe: {target}\n"))
         self.assertEqual(self.refused("attachment", "3", "--out", "aqui"), "Ya existe: aqui\n")
@@ -1570,8 +1590,6 @@ class Attachments(unittest.TestCase):
         self.assertEqual(self.run_cli("open-attachment", "191937")[0], 0)
         self.assertEqual(read_bytes(target), mock_server.PHOTO)
         self.assertEqual(len(opened(self.env, 3)), 3)
-        self.assertEqual(self.run_cli("open-attachment", "6")[0], 0)  # the server names it .txt or anything
-        self.assertEqual(opened(self.env, 4)[3][0], [os.path.join(self.cache, "6.txt")])
         self.assertEqual(os.listdir(self.work), [])
 
     def test_open_deletes_only_old_cached_files(self):
@@ -1613,7 +1631,58 @@ class Attachments(unittest.TestCase):
         self.env["PATH"] = self.work
         target = os.path.join(self.cache, "3.png")
         self.assertEqual(self.run_cli("open-attachment", "3"), (1, "", f"No se pudo abrir; guardado en {target}\n"))
-        self.assertEqual(read_bytes(target), b"datos\0fin")
+        self.assertEqual(read_bytes(target), mock_server.FILES[3]["data"])
+
+    def add_file(self, fid, name, kind, data, mode=None):
+        self.addCleanup(mock_server.FILES.pop, fid, None)
+        mock_server.add_file(fid, name, kind, data, mode)
+
+    def test_a_file_that_starts_like_its_type_is_opened(self):
+        for i, (kind, ext, data) in enumerate(SIGNATURES):
+            fid = 100 + i
+            self.add_file(fid, "bien", kind, data + b"resto")
+            self.assertEqual(self.run_cli("open-attachment", str(fid)), (0, "Abierto: bien\n", ""), data)
+            self.assertEqual(opened(self.env, i + 1)[i][0], [os.path.join(self.cache, f"{fid}.{ext}")])
+
+    def test_a_file_that_does_not_start_like_its_type_is_saved_and_not_opened(self):
+        for i, (kind, data) in enumerate(IMPOSTORS):
+            fid, name = 200 + i, f"malo{i}"
+            self.add_file(fid, name, kind, data)
+            self.assertEqual(self.run_cli("open-attachment", str(fid)),
+                             (1, "", f"No se pudo abrir; guardado en {name}\n"), data)
+            self.assertEqual(read_bytes(os.path.join(self.work, name)), data)
+        self.assertEqual(os.listdir(self.cache), [])
+        self.assertFalse(os.path.exists(self.env["FAKE_OPENED"]))
+
+    def test_text_is_saved_and_not_opened(self):
+        self.assertEqual(self.run_cli("open-attachment", "6"), (0, "Guardado en x [31m y .txt\n", ""))
+        self.assertFalse(os.path.exists(self.env["FAKE_OPENED"]))
+        self.assertFalse(os.path.exists(self.cache))
+
+    def test_a_cached_file_that_does_not_match_is_not_opened(self):
+        self.assertEqual(self.run_cli("open-attachment", "3")[0], 0)
+        opened(self.env, 1)
+        with open(os.path.join(self.cache, "3.png"), "wb") as out:
+            out.write(b"#!/bin/sh")
+        self.assertEqual(self.run_cli("open-attachment", "3"), (1, "", "No se pudo abrir; guardado en adjunto-3\n"))
+        self.assertEqual(os.listdir(self.cache), [])
+        self.assertEqual(len(opened(self.env, 1)), 1)
+
+    def test_a_length_other_than_the_size_of_the_file_is_refused(self):
+        for fid, mode in ((300, "bigger"), (301, "smaller")):
+            self.add_file(fid, "otro.png", "image/png", mock_server.FILES[3]["data"], mode)
+            for command in ("attachment", "open-attachment"):
+                self.assertIn("el archivo no mide lo anunciado", self.refused(command, str(fid)), (command, mode))
+        self.assertEqual(os.listdir(self.cache), [])
+        self.assertFalse(os.path.exists(self.env["FAKE_OPENED"]))
+
+    def test_characters_that_turn_or_hide_text_are_not_printed(self):
+        code, out, err = self.run_cli("thread", "23")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("#23 Giro al reves (", out)
+        self.assertIn(" ana ", out)
+        self.assertIn("abcd ef\nAdjunto 3: gpj.exe (9 B)\n", out)
+        self.assertNotIn("\u202e", out)
 
 
 def zombies(parent):
@@ -1702,6 +1771,27 @@ class TuiAttachments(Terminal):
         self.press(b"o", "Guardado en " + target)
         self.assertEqual(read_bytes(target), mock_server.PHOTO)
         self.assertFalse(os.path.exists(self.env["FAKE_OPENED"]))
+        self.quit(b"qqq")
+
+    def test_o_saves_a_file_that_does_not_start_like_its_type(self):
+        page = b"<html>".ljust(len(mock_server.PHOTO))
+        self.addCleanup(mock_server.FILES[191937].__setitem__, "data", mock_server.PHOTO)
+        mock_server.FILES[191937]["data"] = page
+        self.open_thread()
+        target = os.path.join(self.dirs["home"], "foto.jpg")
+        self.press(b"o", "No se pudo abrir; guardado en " + target)
+        self.assertEqual(read_bytes(target), page)
+        self.assertEqual(os.listdir(os.path.join(self.dirs["cache"], "sermo")), [])
+        self.assertFalse(os.path.exists(self.env["FAKE_OPENED"]))
+        self.quit(b"qqq")
+
+    def test_characters_that_turn_or_hide_text_are_not_drawn(self):
+        self.start("good-key")
+        self.see("Foro Libre")
+        self.press(b"/ocultos\r", "Giro al reves: x")
+        self.press(b"\r", "abcd ef", "Adjunto: gpj.exe (9 B)", "Comando")
+        self.see(" ana ")
+        self.assertNotIn("\u202e".encode(), self.output)
         self.quit(b"qqq")
 
     def test_o_reports_a_missing_opener_and_a_refused_download(self):

@@ -148,7 +148,7 @@ SEARCHES = {
 }
 # Attachments: the facts of each file, its bytes and how its download goes wrong. The url the facts carry is on
 # another host and must never be used; FILE_LOG has (path, Authorization) of every request under /api/v1/files.
-PHOTO = (bytes(range(256)) * 736)[:188393]
+PHOTO = b"\xff\xd8\xff" + (bytes(range(256)) * 736)[3:188393]
 BIG = (b"\0\1big" * (2 * 1024 * 1024))[:9 * 1024 * 1024 + 7]
 ELSEWHERE = {"url": "http://192.0.2.1:9"}
 FILE_LOG = []
@@ -161,8 +161,9 @@ def add_file(fid, name, kind="image/jpeg", data=b"datos\0fin", mode=None):
 
 add_file(191937, "foto.jpg", data=PHOTO)
 add_file(2, "datos.zip", "application/zip", b"PK\0\0" * 512)
-add_file(3, None, "image/png")
-add_file(4, "../evil")
+# 9 bytes each, like the rest, and starting as their type does: these two are opened.
+add_file(3, None, "image/png", b"\x89PNG\r\n\x1a\n\0")
+add_file(4, "../evil", data=b"\xff\xd8\xffos\0fin")
 add_file(5, "a/b")
 add_file(6, "x\x1b[31m\ny\x7f.txt", "text/plain")
 add_file(7, "\u00f1" * 100 + ".jpeg")
@@ -195,6 +196,14 @@ def attachment_fixtures():
         "/api/v1/conversations/6": {"id": 6, "title": "Con foto", "messageCount": 1},
         "/api/v1/conversations/6/messages": {"total": None, "items": [attached(600, "mira", 191937, 3)]},
     })
+    hidden = dict(post(2300, 0, "ab\u202ecd &#x202e;ef"), author=dict(ALICE, username="an\u202ea"),
+                  attachments=[dict(facts(3), filename="gpj\u202e.exe")])
+    FIXTURES.update({
+        "/api/v1/threads/23": {"thread": {"id": 23, "title": "Giro\u202e al reves", "replyCount": 0}},
+        "/api/v1/threads/23/posts": {"items": [hidden]},
+    })
+    SEARCHES["q=ocultos&limit=20"] = [{"post": {"id": 2300, "excerpt": "x"},
+                                       "thread": {"id": 23, "title": "Giro\u202e al reves"}}]
     SEARCHES["q=adjuntos&limit=20"] = [{"post": {"id": 2000, "excerpt": "x"},
                                         "thread": {"id": 20, "title": "Adjuntos"}}]
 
@@ -459,6 +468,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, data[:-3], length)
         elif mode == "longer":
             self.send(200, data + b"mas", length)
+        elif mode == "bigger":  # a whole answer, but not of the size the facts gave
+            self.send(200, data + b"x", {"Content-Length": str(len(data) + 1)})
+        elif mode == "smaller":
+            self.send(200, data[:-1], {"Content-Length": str(len(data) - 1)})
         elif mode == "chunked":
             self.send(200, b"%x\r\n%s\r\n0\r\n\r\n" % (len(data), data), {"Transfer-Encoding": "chunked"})
         elif mode == "nolength":

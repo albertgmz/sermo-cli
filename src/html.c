@@ -171,6 +171,13 @@ static size_t entity(const char *s, long *cp)
     return *cp < 0 ? 0 : n + 2;
 }
 
+/* Emits one character unless it is one that must not reach the screen. */
+static void emit_shown(Render *r, const char *s, size_t n)
+{
+    if (!utf8_hidden(s, n))
+        emit(r, s, n);
+}
+
 static size_t render_entity(Render *r, const char *s)
 {
     long cp;
@@ -183,7 +190,7 @@ static size_t render_entity(Render *r, const char *s)
         text_char(r, (char)cp);
     } else if (!is_control(cp)) {
         char buf[4];
-        emit(r, buf, encode_utf8(cp, buf));
+        emit_shown(r, buf, encode_utf8(cp, buf));
     }
     return used;
 }
@@ -198,7 +205,7 @@ static size_t render_multibyte(Render *r, const char *s)
         emit(r, "?", 1);
         return 1;
     }
-    emit(r, s, n);
+    emit_shown(r, s, n);
     return n;
 }
 
