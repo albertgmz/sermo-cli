@@ -52,7 +52,33 @@ PAGE2 = {
     "/api/v1/conversations/3/messages": {"total": None, "items": [
         {"id": 51, "author": ALICE, "createdAt": WHEN, "bodyHtml": "<p>mensaje nuevo</p>"}]},
 }
-PRIVATE = ("/api/v1/me", "/api/v1/notifications", "/api/v1/conversations")
+FIXTURES.update({
+    "/api/v1/threads/14": {"thread": {"id": 14, "title": "Dos", "replyCount": 1, "firstPostId": 140}},
+    "/api/v1/threads/14/posts": {"items": [
+        {"id": 140, "position": 0, "author": ALICE, "createdAt": WHEN, "bodyHtml": "<p>abre</p>"},
+        {"id": 141, "position": 1, "author": ALICE, "createdAt": WHEN, "bodyHtml": "<p>responde</p>"}]},
+    "/api/v1/posts/140": {"id": 140, "author": ALICE, "bodySource": "abre [b]hilo[/b]"},
+    "/api/v1/posts/141": {"id": 141, "author": ALICE, "bodySource": "responde\x1b[31m\r\nfin"},
+    "/api/v1/users": {"items": [{"id": 7, "username": "Bobby"}, {"id": 5, "username": "bob"}]},
+})
+# (method, path) -> (status, response). Everything a test writes ends up in WRITES.
+ANSWERS = {
+    ("POST", "/api/v1/nodes/44/threads"): (201, {"thread": {"id": 77}, "post": {"id": 770}}),
+    ("POST", "/api/v1/threads/10/posts"): (201, {"id": 101}),
+    ("POST", "/api/v1/threads/14/posts"): (201, {"id": 142}),
+    ("PATCH", "/api/v1/posts/140"): (200, {"id": 140}),
+    ("DELETE", "/api/v1/posts/141"): (200, {"id": 141}),
+    ("DELETE", "/api/v1/threads/14"): (200, {"id": 14}),
+    ("POST", "/api/v1/conversations"): (201, {"conversation": {"id": 8}, "message": {"id": 80}}),
+    ("POST", "/api/v1/conversations/3/messages"): (201, {"id": 32}),
+    ("PATCH", "/api/v1/conversation-messages/31"): (200, {"id": 31}),
+    ("DELETE", "/api/v1/conversation-messages/31"): (200, {"ok": True}),
+    ("POST", "/api/v1/threads/403/posts"): (403, {"error": {"message": "El hilo está cerrado"}}),
+    ("POST", "/api/v1/threads/429/posts"): (429, {"error": {"message": "Espera un poco"}}),
+    ("POST", "/api/v1/threads/401/posts"): (401, {"error": {"message": "unauthorized"}}),
+}
+WRITES = []
+PRIVATE = ("/api/v1/users", "/api/v1/me", "/api/v1/notifications", "/api/v1/conversations")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -74,7 +100,25 @@ class Handler(BaseHTTPRequestHandler):
     def send_data(self, status, data):
         self.send(status, json.dumps(data, separators=(",", ":")).encode())
 
+    def write_api(self):
+        raw = self.rfile.read(int(self.headers["Content-Length"] or 0))
+        if self.headers["Authorization"] != "Bearer " + KEY:
+            self.send_data(401, {"error": {"message": "unauthorized"}})
+            return
+        WRITES.append((self.command, self.path, json.loads(raw) if raw else None))
+        status, data = ANSWERS.get((self.command, self.path), (404, {"error": {"message": "No encontrado"}}))
+        self.send_data(status, data)
+
+    def do_PATCH(self):
+        self.write_api()
+
+    def do_DELETE(self):
+        self.write_api()
+
     def do_POST(self):
+        if self.path.startswith("/api/"):
+            self.write_api()
+            return
         body = self.rfile.read(int(self.headers["Content-Length"]))
         fields = [self.command, self.headers["Content-Type"], self.headers["Authorization"],
                   self.headers["User-Agent"], self.headers["Accept"]]
@@ -124,6 +168,8 @@ class Handler(BaseHTTPRequestHandler):
                 data["query"] = query
                 if query == "q=falsa&limit=20":
                     data["items"] = [{"post": {"id": 300, "excerpt": "x"}, "thread": {"id": 13, "title": "Falsa"}}]
+                elif query == "q=dos&limit=20":
+                    data["items"] = [{"post": {"id": 140, "excerpt": "x"}, "thread": {"id": 14, "title": "Dos"}}]
                 elif query != "q=hola%20mundo&limit=20":
                     data["items"] = []
             self.send_data(200, data)

@@ -43,9 +43,13 @@ int api_call(Api *a, const char *method, const char *path, const char *json_body
     return rc == 0 ? (int)res.status : -1;
 }
 
-static void status_error(const Api *a, int status, const char *body, sb_t *error)
+void api_error(const Api *a, int status, const char *body, sb_t *error)
 {
-    if ((status == 401 || status == 403) && a->config.api_key[0]) {
+    if (status < 0) {
+        sb_appendf(error, "Error de conexión: %s", http_last_error());
+        return;
+    }
+    if (status == 401 && a->config.api_key[0]) {
         sb_append(error, "Clave API inválida o revocada. Ejecuta: fcuba login");
         return;
     }
@@ -61,10 +65,8 @@ Json *api_get_json(Api *a, const char *path, sb_t *error)
     char *body = NULL;
     int status = api_call(a, "GET", path, NULL, &body);
     Json *j = NULL;
-    if (status < 0) {
-        sb_appendf(error, "Error de conexión: %s", http_last_error());
-    } else if (status != 200) {
-        status_error(a, status, body, error);
+    if (status != 200) {
+        api_error(a, status, body, error);
     } else {
         j = json_parse(body, strlen(body));
         if (!j)

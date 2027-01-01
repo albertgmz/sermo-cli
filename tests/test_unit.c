@@ -14,6 +14,7 @@
 #include "json.h"
 #include "tui.h"
 #include "util.h"
+#include "write.h"
 
 static int failures;
 
@@ -443,6 +444,39 @@ static void test_api(void)
     api_free(api);
 }
 
+static void test_write(void)
+{
+    CHECK(write_check("hola", 4, BODY_MAX) == NULL);
+    CHECK(write_check(" \n\t", 3, BODY_MAX) != NULL);
+    CHECK(write_check("a\0b", 3, BODY_MAX) != NULL);
+    CHECK(write_check("a\xff", 2, BODY_MAX) != NULL);
+    CHECK(write_check("\xc3\xb1\xc3\xb1", 4, 2) == NULL);
+    CHECK(write_check("\xc3\xb1\xc3\xb1\xc3\xb1", 6, 2) != NULL);
+    CHECK(write_check("\xf0\x9f\x8e\x89", 4, 1) != NULL); /* two UTF-16 units, as the server counts */
+
+    char *json = write_json("t\"", 5, "a\\b\n\r\t\x01 \xc3\xb1");
+    CHECK(strcmp(json, "{\"title\":\"t\\\"\",\"recipientIds\":[5],"
+                       "\"body\":\"a\\\\b\\n\\r\\t\\u0001 \xc3\xb1\"}") == 0);
+    free(json);
+
+    const char *post = "{\"id\":9,\"author\":{\"kind\":\"member\",\"id\":3,\"username\":\"a \\\"b], c\"},"
+                       "\"bodySource\":\" x[/quote] [QUOTE]y[/QUOTE] [Quote=z] \"}";
+    Json *j = json_parse(post, strlen(post));
+    sb_t out = {0};
+    CHECK(write_quote(&out, j));
+    CHECK(strcmp(out.data, "[QUOTE=\"a b c, post: 9, member: 3\"]x[PLAIN][/quote][/PLAIN] [QUOTE]y[/QUOTE] "
+                           "[PLAIN][Quote=z][/PLAIN][/QUOTE]") == 0);
+    sb_free(&out);
+    json_free(j);
+
+    post = "{\"id\":1,\"bodySource\":\"[QUOTE=]a[/QUOTE]\"}"; /* an opener as long as a closer */
+    j = json_parse(post, strlen(post));
+    CHECK(write_quote(&out, j));
+    CHECK(strcmp(out.data, "[QUOTE=\"post: 1\"][QUOTE=]a[/QUOTE][/QUOTE]") == 0);
+    sb_free(&out);
+    json_free(j);
+}
+
 static void test_invalid_utf8(void)
 {
     static const struct {
@@ -517,6 +551,7 @@ int main(void)
     test_fit();
     test_keys();
     test_invalid_utf8();
+    test_write();
     test_connect_share();
     test_config();
     CHECK(http_global_init() == 0);

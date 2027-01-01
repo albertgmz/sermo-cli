@@ -1,6 +1,6 @@
 # fcuba_minimal
 
-A small read-only terminal client for the fcuba.net forum, written in C11. HTTP and the terminal UI are our own;
+A small terminal client for the fcuba.net forum, written in C11. HTTP and the terminal UI are our own;
 TLS is a vendored mbedTLS. No curl, no ncurses.
 
 ## Requirements
@@ -14,7 +14,7 @@ TLS is a vendored mbedTLS. No curl, no ncurses.
 
 ## Login
 
-Reading the forum works without an account. Alerts and chats need an API key from
+Reading the forum works without an account. Writing, alerts and chats need an API key from
 <https://fcuba.net/account/api>:
 
     ./build/fcuba login     # paste the key when asked (not echoed)
@@ -39,6 +39,27 @@ a server you trust.
     fcuba chats
     fcuba chat <conversationId> [--page N] [--limit N]
 
+## Escribir
+
+El texto (BB code, máximo 10000 caracteres; títulos, 150) se lee de la entrada estándar:
+
+    fcuba new-thread <nodeId> <título>      < texto.txt
+    fcuba reply <threadId>                  < texto.txt
+    fcuba edit <postId>                     < texto.txt
+    fcuba send <conversationId>             < texto.txt
+    fcuba new-chat <usuario> <título>       < texto.txt
+    fcuba delete-post <postId>
+    fcuba delete-thread <threadId>
+    fcuba delete-message <messageId>
+
+Si va bien se imprime el id (en los hilos, también su dirección web). Los borrados son reversibles en el servidor y
+no piden confirmación en la línea de órdenes. Si el servidor rechaza algo se muestra su mensaje y se sale con 1.
+Nunca se reintenta un envío: tras un error de conexión, comprueba si llegó antes de repetirlo.
+
+En la interfaz, el texto se escribe en `$VISUAL` o `$EDITOR` (si no, `nano` o `vi`) sobre un archivo temporal privado.
+Un archivo vacío o sin cambios cancela, y antes de enviar se pregunta `¿Enviar? s/n`. Si no se envía, el borrador se
+conserva y se muestra su ruta.
+
 ## Terminal UI keys
 
 | Key                  | Action                                      |
@@ -52,6 +73,11 @@ a server you trust.
 | `/`                  | Search (from the forum list)                |
 | `r`                  | Reload                                      |
 | `?`                  | Show or hide the key help                   |
+| `n` `p`              | Seleccionar mensaje siguiente / anterior    |
+| `c`                  | Responder; hilo o chat nuevo en las listas  |
+| `R`                  | Responder citando el mensaje seleccionado   |
+| `e`                  | Editar el mensaje seleccionado (hilos)      |
+| `d`                  | Borrar el seleccionado (`s/n`); si es el primero, el hilo |
 
 ## Tests
 
@@ -61,12 +87,12 @@ a server you trust.
 
 ## Footprint
 
-Measured on Linux x86-64: binary 738 KiB (755,944 bytes); resident memory of the UI on a thread screen about 4 MB
+Measured on Linux x86-64: binary 754 KiB (772,328 bytes); resident memory of the UI on a thread screen about 4 MB
 (guest, over HTTPS).
 
 ## Known limits
 
-- Read-only: no replies, new threads or messages.
+- Conversation messages cannot be edited or quoted; drafts kept after a failure are resent by hand.
 - Requests are synchronous; the UI waits while "Cargando..." is shown (20 s timeout).
 - A search result opens its thread on page 1, not on the matching post.
 - Alerts are listed but cannot be opened.

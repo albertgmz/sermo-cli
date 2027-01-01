@@ -3,24 +3,21 @@
 #include <errno.h>
 #include <limits.h>
 #include <locale.h>
-#include <poll.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
-#include <termios.h>
 #include <unistd.h>
 #include <wchar.h>
 
 #include "api.h"
 #include "html.h"
 #include "json.h"
+#include "term.h"
+#include "tui_screen.h"
 
-#define STACK_MAX 16
 #define PAGE_SIZE 20
-#define NEED_KEY "Se necesita una clave API. Ejecuta: fcuba login"
-#define HELP "jk mover · AvPág · Enter abrir · b atrás · <> pág · r recargar · / buscar · q"
+#define HELP "jk mover · AvPág · Enter · b atrás · <> pág · r · / buscar · n/p c R e d · q"
 
 /* Text -------------------------------------------------------------------- */
 
@@ -160,112 +157,9 @@ int tui_key(const char *buf, size_t n, size_t *used)
     return sequence_key(buf + 2, *used - 2);
 }
 
-/* Terminal ---------------------------------------------------------------- */
-
-static struct termios saved_mode;
-static volatile sig_atomic_t raw_active, resized;
-
-static void put_terminal(const char *data, size_t len)
-{
-    while (len) {
-        ssize_t n = write(STDOUT_FILENO, data, len);
-        if (n < 0 && errno != EINTR)
-            return;
-        if (n > 0) {
-            data += n;
-            len -= (size_t)n;
-        }
-    }
-}
-
-/* Async-signal-safe. */
-static void restore_terminal(void)
-{
-    static const char leave[] = "\x1b[0m\x1b[?25h\x1b[?1049l";
-    if (!raw_active)
-        return;
-    raw_active = 0;
-    put_terminal(leave, sizeof leave - 1);
-    tcsetattr(STDIN_FILENO, TCSADRAIN, &saved_mode);
-}
-
-static void on_fatal_signal(int number)
-{
-    restore_terminal();
-    signal(number, SIG_DFL);
-    raise(number);
-}
-
-static void on_resize(int number)
-{
-    (void)number;
-    resized = 1;
-}
-
-static void handle_signal(int number, void (*handler)(int))
-{
-    struct sigaction action = {0};
-    action.sa_handler = handler;
-    sigemptyset(&action.sa_mask);
-    sigaction(number, &action, NULL);
-}
-
-static int enter_terminal(void)
-{
-    if (tcgetattr(STDIN_FILENO, &saved_mode) != 0)
-        return -1;
-    struct termios raw = saved_mode;
-    raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO | IEXTEN);
-    raw.c_iflag &= ~(tcflag_t)(IXON | ICRNL);
-    raw.c_cc[VMIN] = 1;
-    raw.c_cc[VTIME] = 0;
-    raw.c_cc[VSUSP] = _POSIX_VDISABLE; /* suspending would leave the terminal raw */
-    atexit(restore_terminal);
-    handle_signal(SIGINT, on_fatal_signal);
-    handle_signal(SIGTERM, on_fatal_signal);
-    handle_signal(SIGHUP, on_fatal_signal);
-    handle_signal(SIGQUIT, on_fatal_signal);
-    handle_signal(SIGWINCH, on_resize);
-    raw_active = 1;
-    if (tcsetattr(STDIN_FILENO, TCSADRAIN, &raw) != 0)
-        return -1;
-    static const char enter[] = "\x1b[?1049h\x1b[?25l\x1b[2J";
-    put_terminal(enter, sizeof enter - 1);
-    return 0;
-}
-
 /* Screens ----------------------------------------------------------------- */
 
-typedef enum { SCR_NONE, SCR_FORUMS, SCR_THREADS, SCR_THREAD, SCR_SEARCH, SCR_ALERTS, SCR_CHATS, SCR_CHAT } Kind;
-
-typedef struct {
-    char *label;
-    char *name; /* heading of the screen it opens */
-    long long id;
-    Kind opens;
-} Item;
-
-typedef struct {
-    Kind kind;
-    long long id, page, pages;
-    char *name;  /* heading given by the parent, or the search query */
-    char *title; /* heading given by the server */
-    Item *items; /* list screens */
-    size_t count;
-    sb_t body; /* reading screens */
-    size_t sel, top;
-} Screen;
-
-typedef struct {
-    Api *api;
-    int has_key, quit, help, prompting;
-    int rows, cols;
-    sb_t message, input;
-    Screen stack[STACK_MAX];
-    int depth;
-} Tui;
-
-static Screen *current(Tui *t)
+Screen *tui_current(Tui *t)
 {
     return &t->stack[t->depth - 1];
 }
@@ -282,6 +176,11 @@ static void content_free(Screen *s)
         free(s->items[i].name);
     }
     free(s->items);
+    for (size_t i = 0; i < s->nposts; i++)
+        free(s->posts[i].author);
+    free(s->posts);
+    s->posts = NULL;
+    s->nposts = 0;
     free(s->title);
     sb_free(&s->body);
     s->items = NULL;
@@ -317,7 +216,7 @@ static void add_date(sb_t *sb, const Json *j)
 
 /* Loading ----------------------------------------------------------------- */
 
-static void set_message(Tui *t, const char *text)
+void tui_message(Tui *t, const char *text)
 {
     sb_free(&t->message);
     sb_append(&t->message, text);
@@ -334,7 +233,7 @@ static const Json *list_of(Tui *t, const Json *j, const char *name)
     const Json *list = json_get(j, name);
     if (json_type(list) == JSON_ARRAY)
         return list;
-    set_message(t, "Respuesta inesperada del servidor");
+    tui_message(t, "Respuesta inesperada del servidor");
     return NULL;
 }
 
@@ -458,9 +357,15 @@ static int load_chats(Tui *t, Screen *s)
     return load_items(t, s, "/api/v1/conversations?limit=20", chat_item);
 }
 
-static void add_post(sb_t *body, const Json *post, int numbered)
+static void add_post(Screen *s, const Json *post)
 {
-    sb_append(body, body->len ? "\n\n--- " : "--- ");
+    sb_t *body = &s->body;
+    int numbered = s->kind == SCR_THREAD;
+    sb_append(body, body->len ? "\n\n" : "");
+    s->posts = xrealloc(s->posts, (s->nposts + 1) * sizeof *s->posts);
+    s->posts[s->nposts++] = (Post){json_int(json_get(post, "id")), json_int(json_get(post, "position")),
+                                   body->len, str_oneline(api_author(json_get(post, "author")))};
+    sb_append(body, "--- ");
     if (numbered)
         sb_appendf(body, "#%lld ", json_int(json_get(post, "position")));
     add_raw(body, api_author(json_get(post, "author")));
@@ -481,7 +386,7 @@ static int fill_page(Tui *t, Screen *s, const Json *title, long long total, cons
         s->title = str_oneline(json_str(title));
         s->pages = api_pages(j, total, PAGE_SIZE);
         for (size_t i = 0; i < json_len(items); i++)
-            add_post(&s->body, json_at(items, i), s->kind == SCR_THREAD);
+            add_post(s, json_at(items, i));
     }
     json_free(j);
     return items != NULL;
@@ -497,6 +402,7 @@ static int load_thread(Tui *t, Screen *s)
     const Json *thread = json_get(info, "thread");
     /* Guests get no "total" for posts: count the opening post plus replies. */
     long long total = json_int(json_get(thread, "replyCount")) + 1;
+    s->first_post = json_int(json_get(thread, "firstPostId"));
     snprintf(path, sizeof path, "/api/v1/threads/%lld/posts?page=%lld&limit=%d", s->id, s->page, PAGE_SIZE);
     int ok = fill_page(t, s, json_get(thread, "title"), total, path);
     json_free(info);
@@ -591,15 +497,53 @@ static size_t count_lines(const char *s)
     return n;
 }
 
+/* Wraps the body post by post; starts[i] receives the line of the header of post i. */
+static void wrap_posts(Screen *s, int cols, sb_t *out, size_t *starts)
+{
+    char *body = s->body.data ? s->body.data : "";
+    size_t from = 0, lines = 0, seen = 0;
+    sb_append(out, "");
+    for (size_t i = 0; i < s->nposts; i++) {
+        size_t at = s->posts[i].offset;
+        if (at) {
+            body[at - 1] = '\0'; /* the second newline before a header */
+            tui_wrap(body + from, cols, out);
+            body[at - 1] = '\n';
+            lines += count_lines(out->data + seen);
+            seen = out->len;
+            from = at;
+        }
+        starts[i] = lines;
+    }
+    tui_wrap(body + from, cols, out);
+}
+
+/* Keeps the selected post on screen: else the first header in view, else the post being read. */
+static void follow_selection(Screen *s, const size_t *starts, size_t height)
+{
+    if (s->sel < s->nposts && starts[s->sel] >= s->top && starts[s->sel] < s->top + height)
+        return;
+    size_t i = 0;
+    while (i < s->nposts && starts[i] < s->top)
+        i++;
+    if (i < s->nposts && starts[i] < s->top + height)
+        s->sel = i;
+    else
+        s->sel = i ? i - 1 : 0;
+}
+
 static void draw_text(const Tui *t, Screen *s, sb_t *frame)
 {
     size_t height = view_height(t);
     sb_t wrapped = {0};
-    tui_wrap(s->body.data ? s->body.data : "", t->cols, &wrapped);
+    size_t *starts = xmalloc((s->nposts + 1) * sizeof *starts);
+    wrap_posts(s, t->cols, &wrapped, starts);
     size_t total = count_lines(wrapped.data);
     size_t last = total > height ? total - height : 0;
     if (s->top > last)
         s->top = last;
+    follow_selection(s, starts, height);
+    size_t marked = s->nposts ? starts[s->sel] : total;
     char *line = wrapped.data;
     for (size_t i = 0; i < s->top; i++)
         line = strchr(line, '\n') + 1;
@@ -607,17 +551,43 @@ static void draw_text(const Tui *t, Screen *s, sb_t *frame)
         char *end = strchr(line, '\n');
         if (end)
             *end = '\0';
-        put_row(frame, (int)i + 2, line, t->cols, 0);
+        put_row(frame, (int)i + 2, line, t->cols, s->top + i == marked);
         line = end ? end + 1 : line + strlen(line);
     }
+    free(starts);
     sb_free(&wrapped);
+}
+
+/* Moves the selection to another post and scrolls to its header. */
+static void select_post(Tui *t, int delta)
+{
+    Screen *s = tui_current(t);
+    if (!is_text(s) || (delta < 0 ? !s->sel : s->sel + 1 >= s->nposts))
+        return;
+    s->sel = delta < 0 ? s->sel - 1 : s->sel + 1;
+    size_t *starts = xmalloc((s->nposts + 1) * sizeof *starts);
+    sb_t wrapped = {0};
+    wrap_posts(s, t->cols, &wrapped, starts);
+    s->top = starts[s->sel];
+    free(starts);
+    sb_free(&wrapped);
+}
+
+static void previous_post(Tui *t)
+{
+    select_post(t, -1);
+}
+
+static void next_post(Tui *t)
+{
+    select_post(t, 1);
 }
 
 static void draw_status(const Tui *t, sb_t *frame)
 {
     sb_t line = {0};
-    if (t->prompting)
-        sb_appendf(&line, "Buscar: %s", t->input.data ? t->input.data : "");
+    if (t->prompt)
+        sb_appendf(&line, "%s%s", t->prompt, t->input.data ? t->input.data : "");
     else
         sb_append(&line, t->message.len ? t->message.data : "? ayuda");
     if (t->help) {
@@ -628,9 +598,9 @@ static void draw_status(const Tui *t, sb_t *frame)
     sb_free(&line);
 }
 
-static void render(Tui *t)
+void tui_render(Tui *t)
 {
-    Screen *s = current(t);
+    Screen *s = tui_current(t);
     sb_t frame = {0};
     read_size(t);
     draw_title(t, s, &frame);
@@ -639,26 +609,28 @@ static void render(Tui *t)
     else
         draw_list(t, s, &frame);
     draw_status(t, &frame);
-    put_terminal(frame.data, frame.len);
+    term_write(frame.data, frame.len);
     sb_free(&frame);
 }
 
 /* Navigation -------------------------------------------------------------- */
 
 /* Fetches the current screen again; on failure it keeps what it had. */
-static int reload(Tui *t)
+int tui_reload(Tui *t)
 {
-    Screen *s = current(t);
+    Screen *s = tui_current(t);
     if (kinds[s->kind].private && !t->has_key) {
-        set_message(t, NEED_KEY);
+        tui_message(t, NEED_KEY);
         return 0;
     }
-    set_message(t, "Cargando...");
-    render(t);
+    tui_message(t, "Cargando...");
+    tui_render(t);
     Screen fresh = *s;
     fresh.items = NULL;
     fresh.title = NULL;
     fresh.count = 0;
+    fresh.posts = NULL;
+    fresh.nposts = 0;
     fresh.body = (sb_t){0};
     if (!kinds[s->kind].load(t, &fresh)) {
         content_free(&fresh);
@@ -666,10 +638,11 @@ static int reload(Tui *t)
     }
     content_free(s);
     *s = fresh;
-    if (s->sel >= s->count)
-        s->sel = s->count ? s->count - 1 : 0;
+    size_t rows = is_text(s) ? s->nposts : s->count;
+    if (s->sel >= rows)
+        s->sel = rows ? rows - 1 : 0;
     if (!is_text(s) && !s->count)
-        set_message(t, "(sin resultados)");
+        tui_message(t, "(sin resultados)");
     return 1;
 }
 
@@ -678,33 +651,33 @@ static void push(Tui *t, Kind kind, long long id, const char *name)
     if (t->depth == STACK_MAX)
         return;
     t->stack[t->depth++] = (Screen){.kind = kind, .id = id, .page = 1, .pages = 1, .name = xstrdup(name)};
-    reload(t);
+    tui_reload(t);
 }
 
-static void pop(Tui *t)
+void tui_pop(Tui *t)
 {
-    content_free(current(t));
-    free(current(t)->name);
+    content_free(tui_current(t));
+    free(tui_current(t)->name);
     t->depth--;
 }
 
 static void go_back(Tui *t)
 {
     if (t->depth > 1)
-        pop(t);
+        tui_pop(t);
 }
 
 static void quit_or_back(Tui *t)
 {
     if (t->depth > 1)
-        pop(t);
+        tui_pop(t);
     else
         t->quit = 1;
 }
 
 static void open_item(Tui *t)
 {
-    Screen *s = current(t);
+    Screen *s = tui_current(t);
     if (is_text(s) || !s->count || s->items[s->sel].opens == SCR_NONE)
         return;
     const Item *item = &s->items[s->sel];
@@ -713,7 +686,7 @@ static void open_item(Tui *t)
 
 static void move(Tui *t, long long delta)
 {
-    Screen *s = current(t);
+    Screen *s = tui_current(t);
     size_t *at = is_text(s) ? &s->top : &s->sel;
     long long limit = is_text(s) ? INT_MAX : (long long)s->count - 1; /* drawing clamps text */
     long long to = (long long)*at + delta;
@@ -744,14 +717,14 @@ static void page_down(Tui *t)
 
 static void turn_page(Tui *t, int delta)
 {
-    Screen *s = current(t);
+    Screen *s = tui_current(t);
     long long to = s->page + delta;
     if (to < 1 || to > s->pages)
         return;
     s->page = to;
-    if (reload(t)) {
-        current(t)->sel = 0;
-        current(t)->top = 0;
+    if (tui_reload(t)) {
+        tui_current(t)->sel = 0;
+        tui_current(t)->top = 0;
     } else {
         s->page = to - delta;
     }
@@ -769,7 +742,7 @@ static void next_page(Tui *t)
 
 static void refresh(Tui *t)
 {
-    reload(t);
+    tui_reload(t);
 }
 
 static void toggle_help(Tui *t)
@@ -777,12 +750,11 @@ static void toggle_help(Tui *t)
     t->help = !t->help;
 }
 
-static void start_search(Tui *t)
+void tui_ask(Tui *t, const char *label, void (*submit)(Tui *, const char *))
 {
-    if (current(t)->kind != SCR_FORUMS)
-        return;
     sb_free(&t->input);
-    t->prompting = 1;
+    t->prompt = label;
+    t->submit = submit;
 }
 
 static void erase_input(Tui *t)
@@ -796,20 +768,33 @@ static void erase_input(Tui *t)
         in->data[in->len] = '\0';
 }
 
-static void submit_search(Tui *t)
+static void search(Tui *t, const char *query)
 {
-    t->prompting = 0;
-    const char *query = t->input.data ? trim(t->input.data) : "";
     if (*query)
         push(t, SCR_SEARCH, 0, query);
+}
+
+static void start_search(Tui *t)
+{
+    if (tui_current(t)->kind == SCR_FORUMS)
+        tui_ask(t, "Buscar: ", search);
+}
+
+static void submit_prompt(Tui *t)
+{
+    /* The handler may ask for something else, which reuses the input. */
+    char *text = xstrdup(t->input.data ? trim(t->input.data) : "");
+    t->prompt = NULL;
+    t->submit(t, text);
+    free(text);
 }
 
 static void prompt_key(Tui *t, int key)
 {
     if (key == TUI_ESC) {
-        t->prompting = 0;
+        t->prompt = NULL;
     } else if (key == '\r' || key == '\n') {
-        submit_search(t);
+        submit_prompt(t);
     } else if (key == 127 || key == '\b') {
         erase_input(t);
     } else if (key >= ' ' && key < TUI_NONE) {
@@ -825,12 +810,13 @@ static const struct {
     {TUI_UP, line_up},    {'k', line_up},    {TUI_DOWN, line_down}, {'j', line_down},  {TUI_PGUP, page_up},
     {TUI_PGDN, page_down}, {' ', page_down}, {'\r', open_item},     {'\n', open_item}, {TUI_ESC, go_back},
     {'b', go_back},       {'q', quit_or_back}, {'r', refresh},      {'<', previous_page}, {'>', next_page},
-    {'?', toggle_help},   {'/', start_search},
+    {'?', toggle_help},   {'/', start_search},  {'n', next_post},    {'p', previous_post},
+    {'c', tui_compose},   {'R', tui_quote},      {'e', tui_edit},     {'d', tui_delete},
 };
 
 static void handle_key(Tui *t, int key)
 {
-    if (t->prompting) {
+    if (t->prompt) {
         prompt_key(t, key);
         return;
     }
@@ -845,31 +831,15 @@ static void handle_key(Tui *t, int key)
 
 /* Main loop --------------------------------------------------------------- */
 
-static int input_ready(int timeout_ms)
-{
-    struct pollfd p = {.fd = STDIN_FILENO, .events = POLLIN};
-    return poll(&p, 1, timeout_ms) > 0;
-}
-
-static ssize_t read_input(char *buf, size_t size)
-{
-    ssize_t n = read(STDIN_FILENO, buf, size);
-    /* A lone ESC may be the start of a sequence split in two reads. */
-    if (n == 1 && buf[0] == '\x1b' && input_ready(30)) {
-        ssize_t more = read(STDIN_FILENO, buf + 1, size - 1);
-        n += more > 0 ? more : 0;
-    }
-    return n;
-}
-
 /* Reads and runs the pending keys; 0 on end of input. */
 static int read_keys(Tui *t)
 {
     char buf[256];
-    ssize_t n = read_input(buf, sizeof buf);
+    ssize_t n = term_read(buf, sizeof buf);
     if (n <= 0)
         return n < 0 && errno == EINTR;
-    for (size_t at = 0, used; at < (size_t)n && !t->quit; at += used)
+    t->drop = 0;
+    for (size_t at = 0, used; at < (size_t)n && !t->quit && !t->drop; at += used)
         handle_key(t, tui_key(buf + at, (size_t)n - at, &used));
     return 1;
 }
@@ -878,13 +848,12 @@ static void event_loop(Tui *t)
 {
     while (!t->quit) {
         /* The timeout bounds the delay if SIGWINCH lands just before poll. */
-        int ready = input_ready(250);
+        int ready = term_ready(250);
         if (ready && !read_keys(t))
             break;
-        if (t->quit || (!ready && !resized))
-            continue;
-        resized = 0;
-        render(t);
+        int resized = term_resized();
+        if (!t->quit && (ready || resized))
+            tui_render(t);
     }
 }
 
@@ -903,19 +872,19 @@ int tui_run(const Config *c)
     }
     if (MB_CUR_MAX == 1)
         setlocale(LC_CTYPE, "C.UTF-8"); /* the server always sends UTF-8 */
-    if (enter_terminal() != 0) {
-        restore_terminal();
+    if (term_start() != 0) {
+        term_leave();
         fputs("No se pudo configurar el terminal\n", stderr);
         return 1;
     }
     Tui t = {.api = api_new(c), .has_key = c->api_key[0] != '\0'};
     push(&t, SCR_FORUMS, 0, "");
-    select_first_forum(current(&t));
-    render(&t);
+    select_first_forum(tui_current(&t));
+    tui_render(&t);
     event_loop(&t);
-    restore_terminal();
+    term_leave();
     while (t.depth)
-        pop(&t);
+        tui_pop(&t);
     sb_free(&t.message);
     sb_free(&t.input);
     api_free(t.api);

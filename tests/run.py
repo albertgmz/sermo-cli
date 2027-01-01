@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Runs the C unit tests and the CLI tests against the mock server (no network)."""
 import fcntl
+import json
 import os
 import pty
 import re
@@ -22,6 +23,19 @@ import mock_server
 BUILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build")
 EXPIRED = "Clave API inválida o revocada. Ejecuta: fcuba login\n"
 WHEN = "2026-01-02 03:04"
+
+
+FAKE_EDITOR = """#!/usr/bin/env python3
+import json, os, sys
+path = sys.argv[1]
+with open(path, encoding="utf-8", newline="") as src:
+    seen = [path, os.stat(path).st_mode & 0o777, src.read()]
+with open(os.environ["FAKE_SEEN"], "w", encoding="utf-8") as out:
+    json.dump(seen, out)
+if os.path.exists(os.environ["FAKE_REPLY"]):
+    with open(os.environ["FAKE_REPLY"], encoding="utf-8") as src, open(path, "w", encoding="utf-8") as out:
+        out.write(src.read())
+"""
 
 
 class Cli(unittest.TestCase):
@@ -124,10 +138,70 @@ class Cli(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertIn("No encontrado", err)
 
+    def write(self, args, stdin="", code=0):
+        del mock_server.WRITES[:]
+        got, out, err = self.run_cli(*args, stdin=stdin)
+        self.assertEqual(got, code, (args, out, err))
+        return out, err
+
+    def test_write_commands(self):
+        self.login()
+        body = 'dice "a\\b"\n\tñ 🎉 \x01\x1b fin'
+        url = self.base + "/threads/"
+        cases = (
+            (["new-thread", "44", 'Un "título"'], f"77\t{url}77\n", "POST", "/api/v1/nodes/44/threads",
+             {"title": 'Un "título"', "body": body}),
+            (["reply", "10"], "101\n", "POST", "/api/v1/threads/10/posts", {"body": body}),
+            (["edit", "140"], "140\n", "PATCH", "/api/v1/posts/140", {"body": body}),
+            (["send", "3"], "32\n", "POST", "/api/v1/conversations/3/messages", {"body": body}),
+            (["new-chat", "BOB", "Hola"], "8\n", "POST", "/api/v1/conversations",
+             {"title": "Hola", "recipientIds": [5], "body": body}),
+            (["delete-post", "141"], "141\n", "DELETE", "/api/v1/posts/141", None),
+            (["delete-thread", "14"], f"14\t{url}14\n", "DELETE", "/api/v1/threads/14", None),
+            (["delete-message", "31"], "31\n", "DELETE", "/api/v1/conversation-messages/31", None),
+        )
+        for args, out, method, path, sent in cases:
+            self.assertEqual(self.write(args, body + "\n"), (out, ""), args)
+            self.assertEqual(mock_server.WRITES, [(method, path, sent)], args)
+
+    def test_write_refusals_show_the_server_message_and_are_not_retried(self):
+        self.login()
+        for thread_id, message in (("403", "El hilo está cerrado"), ("429", "Espera un poco")):
+            out, err = self.write(["reply", thread_id], "hola", 1)
+            self.assertEqual((out, err), ("", f"Error del servidor ({thread_id}): {message}\n"))
+            self.assertEqual(len(mock_server.WRITES), 1)
+        self.assertEqual(self.write(["reply", "401"], "hola", 1), ("", EXPIRED))
+
+    def test_bad_input_is_refused_before_any_request(self):
+        self.login()
+        long_body, long_title = "a" * 10001, "t" * 151
+        cases = ((["reply", "10"], ""), (["reply", "10"], " \n\t\n"), (["reply", "10"], long_body),
+                 (["reply", "10"], "🎉" * 5001), (["reply", "10"], "a\0b"), (["reply", "10"], "a\udcff"),
+                 (["edit", "140"], ""), (["send", "3"], long_body), (["new-thread", "44", long_title], "x"),
+                 (["new-thread", "44", "  "], "x"), (["new-chat", "bob", long_title], "x"),
+                 (["new-chat", "bo", "t"], "x"))
+        for args, text in cases:
+            del mock_server.WRITES[:]
+            done = subprocess.run([os.path.join(BUILD, "fcuba"), *args], env=self.env, capture_output=True,
+                                  input=text.encode("utf-8", "surrogateescape"), timeout=30)
+            self.assertEqual((done.returncode, done.stdout), (1, b""), (args, text[:20]))
+            self.assertTrue(done.stderr, args)
+            self.assertEqual(mock_server.WRITES, [], args)
+        self.assertEqual(self.write(["reply", "10"], "a" * 10000 + "\n")[0], "101\n")
+
+    def test_writing_needs_a_key(self):
+        for args in (["reply", "10"], ["delete-post", "141"], ["new-chat", "bob", "t"]):
+            out, err = self.write(args, "hola", 1)
+            self.assertEqual(out, "")
+            self.assertIn("fcuba login", err)
+            self.assertEqual(mock_server.WRITES, [])
+
     def test_usage(self):
         bad = (["nope"], ["threads"], ["threads", "x"], ["threads", "1/../2"], ["thread", "10", "--page"],
                ["thread", "10", "--page", "0"], ["thread", "10", "--limit", "101"], ["search"],
-               ["login", "key"], ["forums", "extra"])
+               ["login", "key"], ["forums", "extra"],
+               ["new-thread", "44"], ["new-thread", "x", "t"], ["reply"], ["send", "3", "text"],
+               ["new-chat", "bob"], ["delete-post", "0"])
         for args in bad:
             code, out, err = self.run_cli(*args)
             self.assertEqual((code, out), (2, ""), args)
@@ -144,7 +218,7 @@ OWN_ESCAPES = re.compile(rb"\x1b\[(\?1049[hl]|\?25[hl]|\d+;1H|2K|2J|7m|0m)")
 
 
 class Tui(unittest.TestCase):
-    def start(self, key=None, command="tui"):
+    def start(self, key=None, command="tui", editor=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         if key:
@@ -152,6 +226,17 @@ class Tui(unittest.TestCase):
             with open(os.path.join(tmp.name, "fcuba_minimal", "config"), "w", encoding="utf-8") as out:
                 out.write(f"api_key={key}\n")
         env = dict(os.environ, XDG_CONFIG_HOME=tmp.name, FCUBA_BASE_URL=Cli.base, LC_ALL="C")
+        self.tmp = tmp.name
+        self.reply = os.path.join(tmp.name, "reply")
+        self.seen = os.path.join(tmp.name, "seen")
+        if editor is None:
+            editor = os.path.join(tmp.name, "editor")
+            with open(editor, "w", encoding="utf-8") as out:
+                out.write(FAKE_EDITOR)
+            os.chmod(editor, 0o700)
+        env.update(EDITOR=editor, TMPDIR=tmp.name, FAKE_REPLY=self.reply, FAKE_SEEN=self.seen)
+        env.pop("VISUAL", None)
+        del mock_server.WRITES[:]
         self.master, self.slave = pty.openpty()
         self.addCleanup(os.close, self.master)
         self.addCleanup(os.close, self.slave)
@@ -159,7 +244,7 @@ class Tui(unittest.TestCase):
         self.tty = termios.tcgetattr(self.slave)
         self.output = b""
         self.proc = subprocess.Popen([os.path.join(BUILD, "fcuba"), command], env=env, stdin=self.slave,
-                                     stdout=self.slave, stderr=self.slave)
+                                     stdout=self.slave, stderr=self.slave, start_new_session=True)
         self.addCleanup(self.proc.wait)
         self.addCleanup(self.proc.kill)
 
@@ -245,6 +330,152 @@ class Tui(unittest.TestCase):
         self.assertNotIn(b"Foro Libre", self.output[mark:])
         os.write(self.master, b"q")
         self.finish()
+
+    def will_write(self, text):
+        with open(self.reply, "w", encoding="utf-8") as out:
+            out.write(text)
+
+    def edited(self):
+        """What the editor was given: [path, mode, content]."""
+        with open(self.seen, encoding="utf-8") as src:
+            return json.load(src)
+
+    def drafts(self):
+        return [name for name in os.listdir(self.tmp) if name.startswith("fcuba-")]
+
+    def open_two_posts(self):
+        self.start("good-key")
+        self.see("Foro Libre")
+        self.press(b"/dos\r", "Dos")
+        self.press(b"\r", "\x1b[7m--- #0 alice", "responde")
+
+    def quit(self, keys=b"qqq"):
+        os.write(self.master, keys)
+        self.finish()
+
+    def test_reply_quote_and_edit(self):
+        self.open_two_posts()
+        self.will_write("mi respuesta\n")
+        self.press(b"c", "¿Enviar? s/n")
+        path, mode, content = self.edited()
+        self.assertEqual((os.path.dirname(path), mode, content), (self.tmp, 0o600, ""))
+        self.press(b"s", "Enviado", "abre")
+        self.assertEqual(mock_server.WRITES, [("POST", "/api/v1/threads/14/posts", {"body": "mi respuesta"})])
+        self.assertEqual(self.drafts(), [])
+
+        del mock_server.WRITES[:]
+        self.will_write("cito\n")
+        self.press(b"pn", "\x1b[7m--- #1 alice")
+        self.press(b"R", "¿Enviar? s/n")
+        self.assertEqual(self.edited()[2],
+                         '[QUOTE="alice, post: 141, member: 1"]responde[31m\nfin[/QUOTE]\n\n')
+        self.press(b"s", "Enviado")
+
+        del mock_server.WRITES[:]
+        self.will_write("nuevo texto")
+        self.press(b"p", "\x1b[7m--- #0 alice")
+        self.press(b"e", "¿Enviar? s/n")
+        self.assertEqual(self.edited()[2], "abre [b]hilo[/b]\n")
+        self.press(b"s", "Enviado")
+        self.assertEqual(mock_server.WRITES, [("PATCH", "/api/v1/posts/140", {"body": "nuevo texto"})])
+        self.quit()
+
+    def test_unchanged_text_cancels_and_declined_draft_is_kept(self):
+        self.open_two_posts()
+        self.press(b"c", "Cancelado")
+        self.press(b"e", "Cancelado")
+        self.will_write("  \n")
+        self.press(b"c", "Cancelado")
+        self.assertEqual(self.drafts(), [])
+        self.will_write("no lo mandes")
+        self.press(b"c", "¿Enviar? s/n")
+        self.press(b"n", "No enviado", "fcuba-")
+        with open(os.path.join(self.tmp, self.drafts()[0]), encoding="utf-8") as src:
+            self.assertEqual(src.read(), "no lo mandes")
+        self.assertEqual(mock_server.WRITES, [])
+        self.quit()
+
+    def test_failed_send_keeps_the_draft(self):
+        self.start("good-key")
+        self.see("Foro Libre")
+        self.press(b"\r", "Normal")
+        self.will_write("cuerpo")
+        self.press(b"c", "Título: ")
+        self.press(b"x" * 151 + b"\r", "demasiado largo")
+        self.press(b"c", "Título: ")
+        self.press(b"Nuevo\r", "¿Enviar? s/n")
+        self.press(b"s", "Enviado")
+        self.assertEqual(mock_server.WRITES,
+                         [("POST", "/api/v1/nodes/44/threads", {"title": "Nuevo", "body": "cuerpo"})])
+        mock_server.ANSWERS["POST", "/api/v1/nodes/44/threads"] = (403, {"error": {"message": "Sin permiso"}})
+        self.addCleanup(mock_server.ANSWERS.__setitem__, ("POST", "/api/v1/nodes/44/threads"),
+                        (201, {"thread": {"id": 77}}))
+        self.press(b"c", "Título: ")
+        self.press(b"Otro\r", "¿Enviar? s/n")
+        self.press(b"s", "Sin permiso", "fcuba-")
+        self.assertEqual(len(self.drafts()), 1)
+        self.quit(b"qq")
+
+    def test_delete_post_and_thread(self):
+        self.open_two_posts()
+        self.press(b"n", "\x1b[7m--- #1 alice")
+        self.press(b"d", "#1 de alice? s/n")
+        self.press(b"n", "Cancelado")
+        self.assertEqual(mock_server.WRITES, [])
+        self.press(b"d", "s/n")
+        self.press(b"s", "Borrado")
+        self.press(b"p", "\x1b[7m--- #0 alice")
+        self.press(b"d", "hilo entero")
+        self.press(b"s", "Borrado", "Dos: x")
+        self.assertEqual(mock_server.WRITES, [("DELETE", "/api/v1/posts/141", None),
+                                              ("DELETE", "/api/v1/threads/14", None)])
+        self.quit(b"qq")
+
+    def test_conversations(self):
+        self.start("good-key")
+        self.see("Foro Libre")
+        self.press(UP + UP + b"\r", "Charla")
+        self.will_write("buenas")
+        self.press(b"c", "Destinatario: ")
+        self.press(b"nadie\r", "No existe el usuario nadie")
+        self.press(b"c", "Destinatario: ")
+        self.press(b"Bob\r", "Título: ")
+        self.press(b"Saludo\r", "¿Enviar? s/n")
+        self.press(b"s", "Enviado")
+        self.press(b"\r", "\x1b[7m--- alice")
+        self.press(b"c", "¿Enviar? s/n")
+        self.press(b"s", "Enviado")
+        self.press(b"d", "s/n")
+        self.press(b"s", "Borrado")
+        self.assertEqual(mock_server.WRITES, [
+            ("POST", "/api/v1/conversations", {"title": "Saludo", "recipientIds": [5], "body": "buenas"}),
+            ("POST", "/api/v1/conversations/3/messages", {"body": "buenas"}),
+            ("DELETE", "/api/v1/conversation-messages/31", None)])
+        self.quit()
+
+    def test_ctrl_c_in_the_editor_does_not_kill_the_client(self):
+        self.start("good-key", editor="trap : INT; kill -INT 0; true")
+        self.see("Foro Libre")
+        self.press(b"/dos\r", "Dos")
+        self.press(b"\r", "responde")
+        self.press(b"c", "Cancelado")
+        self.quit()
+
+    def test_editor_that_cannot_run(self):
+        self.start("good-key", editor="/nonexistent")
+        self.see("Foro Libre")
+        self.press(b"/dos\r", "Dos")
+        self.press(b"\r", "responde")
+        self.press(b"c", "El editor falló")
+        self.assertEqual(self.drafts(), [])
+        self.quit()
+
+    def test_writing_without_a_key(self):
+        self.start()
+        self.see("Foro Libre")
+        self.press(b"\r", "Normal")
+        self.press(b"c", "Se necesita una clave API")
+        self.quit(b"qq")
 
     def test_private_screens(self):
         self.start("good-key")
