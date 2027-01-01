@@ -65,12 +65,13 @@ everybody else.
 
 ### Downloading
 - The body goes straight to the file as it arrives, never whole into memory: the 8 MB response limit does not apply to
-  it and the client stays small. Exactly `Content-Length` bytes or it is an error. An answer that is not 200 is read
+  it and the client stays small. Exactly `Content-Length` bytes or it is an error, and so is a `Content-Length` other
+  than the file's `byteSize`, before a byte of it is written. An answer that is not 200 is read
   as usual (with its limit) and gives the usual message.
 - The timeout of a download counts from the last byte received, not from the start (20 s without data is an error).
 - Written to a new temporary file (`O_EXCL`, 0600) in the target directory, then put in place without replacing
   anything; removed on any failure, including a full disk.
-- File names from the server: basename only, no `/`, `\`, control characters or leading dots, at most 120 bytes cut at
+- File names from the server: basename only, no `/`, `\`, control characters, leading dots or leading dashes, at most 120 bytes cut at
   a whole UTF-8 character and keeping the extension; empty becomes `adjunto-<id>`.
 
 ### `sermo attachment <fileId> [--out PATH]`
@@ -79,10 +80,19 @@ everybody else.
 
 ### `sermo open-attachment <fileId>` and TUI `o`
 - Only these types are opened, each with its own fixed extension: image/jpeg, png, gif, webp; video/mp4, webm,
-  quicktime; audio/mpeg, mp4, ogg, wav; application/pdf; text/plain. The file is `<cache>/sermo/<id>.<ext>`, where
+  quicktime; audio/mpeg, mp4, ogg, wav; application/pdf. Not text/plain: text has no signature, and the desktop may
+  take it for a script or a web page. The file is `<cache>/sermo/<id>.<ext>`, where
   `<cache>` is `$XDG_CACHE_HOME` or `~/.cache`; directory 0700, file 0600. The extension comes from this table, never
   from the server's name. One already there with the right size is not downloaded again. Files there older than a day
   are deleted on the next open (only names of the form `<digits>.<ext>`).
+- The desktop may look at the bytes and not at the extension, so a file is opened only if it starts like its type
+  (table below). If it does not, it leaves the cache and is saved like `sermo attachment`:
+  `No se pudo abrir; guardado en <path>`.
+
+      jpg  FF D8 FF            png   89 "PNG" 0D 0A 1A 0A      gif  "GIF87a" or "GIF89a"
+      webp "RIFF" ???? "WEBP"  wav   "RIFF" ???? "WAVE"        ogg  "OggS"
+      webm 1A 45 DF A3         pdf   "%PDF-"                   mp3  "ID3", or FF and one of F2 F3 FA FB
+      mp4, mov, m4a  00 00 ?? ?? "ftyp" (the size of a first box is always small)
 - Any other type, or no graphical session (`DISPLAY` and `WAYLAND_DISPLAY` both empty, except on macOS), is saved like
   `sermo attachment` and not opened: `Guardado en <path>`; in the TUI the directory is the home directory.
 - The opener is `xdg-open` (`open` on macOS): fork and exec without a shell, detached, with its standard streams on
@@ -91,6 +101,11 @@ everybody else.
   each press opens the next one: `Abierto 1 de 3: foto.jpg. Pulsa o para el siguiente`; after the last it starts again,
   and moving to another message starts from the first. None: `Este mensaje no tiene adjuntos`.
 - `o` in the help, and in the key bar only when the selected message has attachments; the screen still fits 80x24.
+
+### Server text on the screen
+Characters that turn the direction of the text or show nothing are dropped from every server text that is drawn or
+used as a file name: U+200B, U+200E, U+200F, U+202A to U+202E, U+2060 to U+2064, U+2066 to U+2069 and U+FEFF. U+200C and
+U+200D stay: emoji and some scripts are written with them.
 
 ### Tests
 Mock with the shapes above and files served with `Content-Length`. Reading lines (CLI and TUI); download byte by byte

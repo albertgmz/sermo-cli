@@ -47,6 +47,13 @@ Credentials
 - The password is never saved, never an argument or environment variable, never in a message, and its buffers
   (typed line, JSON body, request) are wiped. Password, cookie and token are refused over `http://` except to
   loopback, like the key today. Cookies are never sent to another host.
+- A credential belongs to the server that gave it. The file holds `token_server=` and `api_key_server=` beside each
+  one, and a credential whose server is not the one in use (`SERMO_BASE_URL`, else `base_url`, else the default) is
+  ignored: never sent, never ended, never deleted. Trailing slashes do not count. A file from before, without those
+  lines, belongs to its `base_url`, or to the default server.
+- Once the password is accepted (or, with `--web`, once a token is asked for), Ctrl+C, SIGTERM and SIGHUP wait until
+  the login is saved or ended, so that no session or token is left behind. They still work while waiting for `--web`.
+- The server's `interval` is taken as 1 to 60 seconds and `expires_in` as 1 to 1800.
 - Messages in Spanish: wrong name or password (without saying which), 429, banned account, unconfirmed email. A
   `TURNSTILE_*` answer says the forum asks for a check that needs the browser: `sermo login --web`.
 
