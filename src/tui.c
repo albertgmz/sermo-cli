@@ -326,10 +326,10 @@ static void select_first_forum(Screen *s)
             s->sel = i;
 }
 
-/* FCUBA_REFRESH_MS is only for the tests, so that they need not wait for a real poll. */
+/* SERMO_CLI_REFRESH_MS is only for the tests, so that they need not wait for a real poll. */
 static long long refresh_interval(void)
 {
-    const char *set = getenv("FCUBA_REFRESH_MS");
+    const char *set = getenv("SERMO_CLI_REFRESH_MS");
     long long ms = set ? atoll(set) : 0;
     return ms > 0 ? ms : 15000;
 }

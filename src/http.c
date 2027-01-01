@@ -378,7 +378,7 @@ static int valid_request(const HttpRequest *req, const char *url)
 static void build_request(sb_t *out, const HttpRequest *req, const Url *u)
 {
     sb_appendf(out, "%s %s HTTP/1.1\r\nHost: %s\r\n", req->method, u->path, u->authority);
-    sb_append(out, "User-Agent: fcuba_minimal/0.1\r\nAccept: application/json\r\nConnection: close\r\n");
+    sb_append(out, "User-Agent: sermo_cli/0.1\r\nAccept: application/json\r\nConnection: close\r\n");
     if (req->auth_bearer && req->auth_bearer[0])
         sb_appendf(out, "Authorization: Bearer %s\r\n", req->auth_bearer);
     if (req->content_type)
@@ -556,7 +556,7 @@ static char *full_url(const char *path_or_url)
     /* Only a bare path gets the default host: anything else must carry its own scheme. */
     if (path_or_url[0] != '/')
         return xstrdup(path_or_url);
-    const char *base = getenv("FCUBA_BASE_URL");
+    const char *base = getenv("SERMO_CLI_BASE_URL");
     sb_t out = {0};
     sb_appendf(&out, "%s%s", base && base[0] ? base : CONFIG_DEFAULT_BASE_URL, path_or_url);
     return out.data;

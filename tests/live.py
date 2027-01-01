@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-BINARY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "fcuba")
+BINARY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "sermo_cli")
 
 
 def run(env, *args):
@@ -27,7 +27,7 @@ def rows(env, pattern, *args):
 
 def main():
     with tempfile.TemporaryDirectory() as config:
-        env = {k: v for k, v in os.environ.items() if k != "FCUBA_BASE_URL"}
+        env = {k: v for k, v in os.environ.items() if k != "SERMO_CLI_BASE_URL"}
         env["XDG_CONFIG_HOME"] = config
         rows(env, r"\d+\t[a-z]+\t\d+\t[^\t]+\t\d+", "forums")
         threads = rows(env, r"\d+\t\d+\t[01]\t[^\t]+\t[^\t]+\t(\d{4}-\d\d-\d\d \d\d:\d\d)?", "threads", "44")

@@ -22,7 +22,7 @@ import unittest
 import mock_server
 
 BUILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build")
-EXPIRED = "Clave API inválida o revocada. Ejecuta: fcuba login\n"
+EXPIRED = "Clave API inválida o revocada. Ejecuta: sermo_cli login\n"
 WHEN = "2026-01-02 03:04"
 
 
@@ -45,11 +45,11 @@ class Cli(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.env = dict(os.environ, XDG_CONFIG_HOME=tmp.name, FCUBA_BASE_URL=self.base)
-        self.config = os.path.join(tmp.name, "fcuba_minimal", "config")
+        self.env = dict(os.environ, XDG_CONFIG_HOME=tmp.name, SERMO_CLI_BASE_URL=self.base)
+        self.config = os.path.join(tmp.name, "sermo_cli", "config")
 
     def run_cli(self, *args, stdin=""):
-        done = subprocess.run([os.path.join(BUILD, "fcuba"), *args], input=stdin, env=self.env,
+        done = subprocess.run([os.path.join(BUILD, "sermo_cli"), *args], input=stdin, env=self.env,
                               capture_output=True, text=True, timeout=30)
         return done.returncode, done.stdout, done.stderr
 
@@ -79,7 +79,7 @@ class Cli(unittest.TestCase):
         os.makedirs(os.path.dirname(self.config))
         with open(self.config, "w", encoding="utf-8") as out:
             out.write("api_key=good-key\nbase_url=key.invalid\n")
-        del self.env["FCUBA_BASE_URL"]
+        del self.env["SERMO_CLI_BASE_URL"]
         code, out, err = self.run_cli("whoami")
         self.assertEqual((code, out), (1, ""))
         self.assertIn("URL no admitida", err)
@@ -89,7 +89,7 @@ class Cli(unittest.TestCase):
         for args in (["whoami"], ["alerts"], ["chats"], ["chat", "3"]):
             code, out, err = self.run_cli(*args)
             self.assertEqual((code, out), (1, ""), args)
-            self.assertIn("fcuba login", err)
+            self.assertIn("sermo_cli login", err)
 
     def test_revoked_key(self):
         os.makedirs(os.path.dirname(self.config))
@@ -123,7 +123,7 @@ class Cli(unittest.TestCase):
         # 0.0.0.0 reaches this machine but is not a loopback address, so a leak would show up here.
         with socket.create_server(("0.0.0.0", 0)) as listener:
             for host in ("0.0.0.0", "192.0.2.1"):
-                self.env["FCUBA_BASE_URL"] = f"http://{host}:{listener.getsockname()[1]}"
+                self.env["SERMO_CLI_BASE_URL"] = f"http://{host}:{listener.getsockname()[1]}"
                 code, out, err = self.run_cli("whoami")
                 self.assertEqual((code, out), (1, ""), host)
                 self.assertIn("No se envía la clave por http:// sin cifrar; usa https://", err)
@@ -194,7 +194,7 @@ class Cli(unittest.TestCase):
                  (["new-chat", "bo", "t"], "x"))
         for args, text in cases:
             del mock_server.WRITES[:]
-            done = subprocess.run([os.path.join(BUILD, "fcuba"), *args], env=self.env, capture_output=True,
+            done = subprocess.run([os.path.join(BUILD, "sermo_cli"), *args], env=self.env, capture_output=True,
                                   input=text.encode("utf-8", "surrogateescape"), timeout=30)
             self.assertEqual((done.returncode, done.stdout), (1, b""), (args, text[:20]))
             self.assertTrue(done.stderr, args)
@@ -205,7 +205,7 @@ class Cli(unittest.TestCase):
         for args in (["reply", "10"], ["delete-post", "141"], ["new-chat", "bob", "t"]):
             out, err = self.write(args, "hola", 1)
             self.assertEqual(out, "")
-            self.assertIn("fcuba login", err)
+            self.assertIn("sermo_cli login", err)
             self.assertEqual(mock_server.WRITES, [])
 
     def test_usage(self):
@@ -217,7 +217,7 @@ class Cli(unittest.TestCase):
         for args in bad:
             code, out, err = self.run_cli(*args)
             self.assertEqual((code, out), (2, ""), args)
-            self.assertIn("fcuba", err)
+            self.assertIn("sermo_cli", err)
 
     def test_tui_needs_a_terminal(self):
         for args in ([], ["tui"]):
@@ -293,10 +293,10 @@ class Terminal(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         if key:
-            os.mkdir(os.path.join(tmp.name, "fcuba_minimal"))
-            with open(os.path.join(tmp.name, "fcuba_minimal", "config"), "w", encoding="utf-8") as out:
+            os.mkdir(os.path.join(tmp.name, "sermo_cli"))
+            with open(os.path.join(tmp.name, "sermo_cli", "config"), "w", encoding="utf-8") as out:
                 out.write(f"api_key={key}\n")
-        env = dict(os.environ, XDG_CONFIG_HOME=tmp.name, FCUBA_BASE_URL=Cli.base, LC_ALL="C")
+        env = dict(os.environ, XDG_CONFIG_HOME=tmp.name, SERMO_CLI_BASE_URL=Cli.base, LC_ALL="C")
         self.tmp = tmp.name
         self.reply = os.path.join(tmp.name, "reply")
         self.seen = os.path.join(tmp.name, "seen")
@@ -308,7 +308,7 @@ class Terminal(unittest.TestCase):
         env.update(EDITOR=editor, TMPDIR=tmp.name, FAKE_REPLY=self.reply, FAKE_SEEN=self.seen)
         env.pop("VISUAL", None)
         env["NO_COLOR"] = no_color
-        env["FCUBA_REFRESH_MS"] = refresh_ms
+        env["SERMO_CLI_REFRESH_MS"] = refresh_ms
         del mock_server.WRITES[:]
         del mock_server.READS[:]
         self.master, self.slave = pty.openpty()
@@ -317,7 +317,7 @@ class Terminal(unittest.TestCase):
         self.resize(24, 80)
         self.tty = termios.tcgetattr(self.slave)
         self.output = b""
-        self.proc = subprocess.Popen([os.path.join(BUILD, "fcuba"), command], env=env, stdin=self.slave,
+        self.proc = subprocess.Popen([os.path.join(BUILD, "sermo_cli"), command], env=env, stdin=self.slave,
                                      stdout=self.slave, stderr=self.slave, start_new_session=True)
         self.addCleanup(self.proc.wait)
         self.addCleanup(self.proc.kill)
@@ -367,7 +367,7 @@ class Terminal(unittest.TestCase):
             return json.load(src)
 
     def drafts(self):
-        return [name for name in os.listdir(self.tmp) if name.startswith("fcuba-")]
+        return [name for name in os.listdir(self.tmp) if name.startswith("sermo_cli-")]
 
     def open_two_posts(self):
         self.start("good-key")
@@ -464,7 +464,7 @@ class Tui(Terminal):
         self.assertEqual(self.drafts(), [])
         self.will_write("no lo mandes")
         self.press(b"c", "¿Enviar? s/n")
-        self.press(b"n", "No enviado", "fcuba-")
+        self.press(b"n", "No enviado", "sermo_cli-")
         with open(os.path.join(self.tmp, self.drafts()[0]), encoding="utf-8") as src:
             self.assertEqual(src.read(), "no lo mandes")
         self.assertEqual(mock_server.WRITES, [])
@@ -487,7 +487,7 @@ class Tui(Terminal):
                         (201, {"thread": {"id": 77}}))
         self.press(b"c", "Título: ")
         self.press(b"Otro\r", "¿Enviar? s/n")
-        self.press(b"s", "Sin permiso", "fcuba-")
+        self.press(b"s", "Sin permiso", "sermo_cli-")
         self.assertEqual(len(self.drafts()), 1)
         self.quit(b"qq")
 
@@ -568,8 +568,8 @@ class Tui(Terminal):
     def test_private_screens_without_key(self):
         self.start()
         self.see("Foro Libre")
-        self.press(UP + UP + UP + b"\r", "Se necesita una clave API. Ejecuta: fcuba login")
-        self.press(b"b" + DOWN + b"\r", "Se necesita una clave API. Ejecuta: fcuba login")
+        self.press(UP + UP + UP + b"\r", "Se necesita una clave API. Ejecuta: sermo_cli login")
+        self.press(b"b" + DOWN + b"\r", "Se necesita una clave API. Ejecuta: sermo_cli login")
         os.write(self.master, b"qq")
         self.finish()
 
@@ -1026,7 +1026,7 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     Cli.base = f"http://127.0.0.1:{server.server_port}"
     unit = subprocess.run([os.path.join(BUILD, "test_unit")], timeout=60,
-                          env=dict(os.environ, FCUBA_BASE_URL=Cli.base))
+                          env=dict(os.environ, SERMO_CLI_BASE_URL=Cli.base))
     cli = unittest.main(argv=sys.argv[:1], exit=False).result
     server.shutdown()
     return 0 if unit.returncode == 0 and cli.wasSuccessful() else 1

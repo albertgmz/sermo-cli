@@ -26,9 +26,9 @@ CRYPTO_SRC := $(filter-out $(TLS_SRC) $(X509_SRC),$(MBED_SRC))
 mbed_obj = $(1:$(MBED)/library/%.c=$(BUILD)/mbedtls/%.o)
 LIBS := $(BUILD)/libmbedtls.a $(BUILD)/libmbedx509.a $(BUILD)/libmbedcrypto.a
 
-all: $(BUILD)/fcuba
+all: $(BUILD)/sermo_cli
 
-$(BUILD)/fcuba: $(OBJ) $(LIBS)
+$(BUILD)/sermo_cli: $(OBJ) $(LIBS)
 	$(CC) $(LDFLAGS) $(GC) -o $@ $^
 
 $(BUILD)/test_unit: tests/test_unit.c $(LIB_OBJ) $(LIBS) $(HDR)
@@ -49,10 +49,10 @@ $(LIBS):
 $(BUILD)/obj $(BUILD)/mbedtls $(BUILD)/lint:
 	mkdir -p $@
 
-test: $(BUILD)/fcuba $(BUILD)/test_unit
+test: $(BUILD)/sermo_cli $(BUILD)/test_unit
 	python3 -B tests/run.py
 
-test-live: $(BUILD)/fcuba
+test-live: $(BUILD)/sermo_cli
 	python3 -B tests/live.py
 
 lint: | $(BUILD)/lint

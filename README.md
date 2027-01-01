@@ -1,4 +1,4 @@
-# fcuba_minimal
+# sermo_cli
 
 A small terminal client for the fcuba.net forum, written in C11. HTTP and the terminal UI are our own;
 TLS is a vendored mbedTLS. No curl, no ncurses.
@@ -10,18 +10,18 @@ TLS is a vendored mbedTLS. No curl, no ncurses.
 
 ## Build
 
-    make            # -> build/fcuba
+    make            # -> build/sermo_cli
 
 ## Login
 
 Reading the forum works without an account. Writing, alerts and chats need an API key from
 <https://fcuba.net/account/api>:
 
-    ./build/fcuba login     # paste the key when asked (not echoed)
-    ./build/fcuba logout
+    ./build/sermo_cli login     # paste the key when asked (not echoed)
+    ./build/sermo_cli logout
 
-The key is stored in `$XDG_CONFIG_HOME/fcuba_minimal/config` (or `~/.config/...`) with mode 0600.
-`FCUBA_BASE_URL` (or `base_url` in the config file) points the client at another server.
+The key is stored in `$XDG_CONFIG_HOME/sermo_cli/config` (or `~/.config/...`) with mode 0600.
+`SERMO_CLI_BASE_URL` (or `base_url` in the config file) points the client at another server.
 
 Security note: the key is sent only over `https://`, or over `http://` to a loopback host (`localhost`, `::1`,
 `127.0.0.0/8`) for local tests. The key goes to whatever `https://` host the base URL names, so only point it at
@@ -29,28 +29,28 @@ a server you trust.
 
 ## Commands
 
-    fcuba                       terminal UI (same as fcuba tui)
-    fcuba whoami
-    fcuba forums
-    fcuba threads <nodeId>      [--page N] [--limit N]
-    fcuba thread <threadId>     [--page N] [--limit N]
-    fcuba search <query>
-    fcuba alerts
-    fcuba chats
-    fcuba chat <conversationId> [--page N] [--limit N]
+    sermo_cli                       terminal UI (same as sermo_cli tui)
+    sermo_cli whoami
+    sermo_cli forums
+    sermo_cli threads <nodeId>      [--page N] [--limit N]
+    sermo_cli thread <threadId>     [--page N] [--limit N]
+    sermo_cli search <query>
+    sermo_cli alerts
+    sermo_cli chats
+    sermo_cli chat <conversationId> [--page N] [--limit N]
 
 ## Escribir
 
 El texto (BB code, máximo 10000 caracteres; títulos, 150) se lee de la entrada estándar:
 
-    fcuba new-thread <nodeId> <título>      < texto.txt
-    fcuba reply <threadId>                  < texto.txt
-    fcuba edit <postId>                     < texto.txt
-    fcuba send <conversationId>             < texto.txt
-    fcuba new-chat <usuario> <título>       < texto.txt
-    fcuba delete-post <postId>
-    fcuba delete-thread <threadId>
-    fcuba delete-message <messageId>
+    sermo_cli new-thread <nodeId> <título>      < texto.txt
+    sermo_cli reply <threadId>                  < texto.txt
+    sermo_cli edit <postId>                     < texto.txt
+    sermo_cli send <conversationId>             < texto.txt
+    sermo_cli new-chat <usuario> <título>       < texto.txt
+    sermo_cli delete-post <postId>
+    sermo_cli delete-thread <threadId>
+    sermo_cli delete-message <messageId>
 
 Si va bien se imprime el id (en los hilos, también su dirección web). Los borrados son reversibles en el servidor y
 no piden confirmación en la línea de órdenes. Si el servidor rechaza algo se muestra su mensaje y se sale con 1.
@@ -137,4 +137,4 @@ Measured on Linux x86-64: binary 778 KiB (796,968 bytes); resident memory of the
 - The automatic refresh of a conversation follows new messages only when you are at the end of the last page.
 - `[Recientes]` is a single page of 20 threads.
 - No images or attachments, no mouse, no themes.
-- `fcuba threads` leaves the date column empty when the server sends no `bumpedAt`.
+- `sermo_cli threads` leaves the date column empty when the server sends no `bumpedAt`.

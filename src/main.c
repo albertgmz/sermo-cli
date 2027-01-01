@@ -56,7 +56,7 @@ static int need_key(const Ctx *x)
 {
     if (x->config.api_key[0])
         return 1;
-    fputs("Se necesita una clave API. Ejecuta: fcuba login\n", stderr);
+    fputs("Se necesita una clave API. Ejecuta: sermo_cli login\n", stderr);
     return 0;
 }
 
@@ -105,7 +105,7 @@ static char *current_user(const Ctx *x)
     const char *name = json_str(json_get(json_get(j, "user"), "username"));
     char *user = name ? str_oneline(name) : NULL;
     if (!user)
-        fputs("Clave API inválida o revocada. Ejecuta: fcuba login\n", stderr);
+        fputs("Clave API inválida o revocada. Ejecuta: sermo_cli login\n", stderr);
     json_free(j);
     return user;
 }
@@ -570,12 +570,12 @@ static const Command commands[] = {
 
 static int usage(void)
 {
-    fputs("Uso: fcuba [login | logout | whoami | forums | threads <nodeId> | thread <threadId> |\n"
+    fputs("Uso: sermo_cli [login | logout | whoami | forums | threads <nodeId> | thread <threadId> |\n"
           "            search <texto> | alerts | chats | chat <conversationId> | tui]\n"
           "     threads, thread y chat admiten --page N y --limit N (1-100)\n"
-          "     fcuba new-thread <nodeId> <título> | reply <threadId> | edit <postId> |\n"
+          "     sermo_cli new-thread <nodeId> <título> | reply <threadId> | edit <postId> |\n"
           "           send <conversationId> | new-chat <usuario> <título>   (el texto, por la entrada)\n"
-          "     fcuba delete-post <postId> | delete-thread <threadId> | delete-message <messageId>\n",
+          "     sermo_cli delete-post <postId> | delete-thread <threadId> | delete-message <messageId>\n",
           stderr);
     return EXIT_USAGE;
 }

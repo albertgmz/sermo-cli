@@ -7,7 +7,7 @@
 
 #define STACK_MAX 16
 #define PAGE_SIZE 20
-#define NEED_KEY "Se necesita una clave API. Ejecuta: fcuba login"
+#define NEED_KEY "Se necesita una clave API. Ejecuta: sermo_cli login"
 
 typedef enum { SCR_NONE, SCR_FORUMS, SCR_THREADS, SCR_THREAD, SCR_SEARCH, SCR_ALERTS, SCR_CHATS, SCR_CHAT, SCR_RECENT }
     Kind;

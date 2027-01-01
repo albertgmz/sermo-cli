@@ -45,8 +45,16 @@ static int confirm(Tui *t, const char *question)
 /* The draft stays on disk; its path goes first so that a narrow terminal does not cut it. */
 static void keep(Tui *t, const char *path, const char *why)
 {
+    /* The status line has one row: keep the server's reason, drop the generic prefix if it is long. */
+    const char *prefix = "Error del servidor (", *short_why = why;
+    size_t plen = strlen(prefix);
+    if (strncmp(why, prefix, plen) == 0) {
+        const char *cut = strstr(why + plen, "): ");
+        if (cut)
+            short_why = cut + 3;
+    }
     sb_t line = {0};
-    sb_appendf(&line, "Borrador: %s · %s", path, why);
+    sb_appendf(&line, "Borrador: %s · %s", path, short_why);
     tui_message(t, line.data);
     sb_free(&line);
 }

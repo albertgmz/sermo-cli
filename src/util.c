@@ -10,7 +10,7 @@
 static void *checked(void *p)
 {
     if (!p) {
-        fputs("fcuba: out of memory\n", stderr);
+        fputs("sermo_cli: out of memory\n", stderr);
         exit(1);
     }
     return p;

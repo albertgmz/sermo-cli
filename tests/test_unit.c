@@ -1,4 +1,4 @@
-/* Unit tests. The HTTP cases need FCUBA_BASE_URL pointing at tests/mock_server.py. */
+/* Unit tests. The HTTP cases need SERMO_CLI_BASE_URL pointing at tests/mock_server.py. */
 #include <ctype.h>
 #include <limits.h>
 #include <locale.h>
@@ -443,18 +443,18 @@ static void write_text(const char *path, const char *text)
 
 static void test_config(void)
 {
-    char root[] = "/tmp/fcuba-test-XXXXXX";
+    char root[] = "/tmp/sermo_cli-test-XXXXXX";
     char dir[600], path[700], nested[512];
     Config c;
-    char *env = getenv("FCUBA_BASE_URL");
+    char *env = getenv("SERMO_CLI_BASE_URL");
     char *saved = env ? xstrdup(env) : NULL;
 
     CHECK(mkdtemp(root) != NULL);
     snprintf(nested, sizeof nested, "%s/xdg", root);
-    snprintf(dir, sizeof dir, "%s/fcuba_minimal", nested);
+    snprintf(dir, sizeof dir, "%s/sermo_cli", nested);
     snprintf(path, sizeof path, "%s/config", dir);
     setenv("XDG_CONFIG_HOME", nested, 1);
-    unsetenv("FCUBA_BASE_URL");
+    unsetenv("SERMO_CLI_BASE_URL");
 
     CHECK_STR(config_path(), path);
     CHECK(config_load(&c) == 1);
@@ -472,10 +472,10 @@ static void test_config(void)
     CHECK(config_load(&c) == 0);
     CHECK_STR(c.api_key, "k2");
     CHECK_STR(c.base_url, "http://file.test");
-    setenv("FCUBA_BASE_URL", "http://env.test", 1);
+    setenv("SERMO_CLI_BASE_URL", "http://env.test", 1);
     CHECK(config_load(&c) == 0);
     CHECK_STR(c.base_url, "http://env.test");
-    unsetenv("FCUBA_BASE_URL");
+    unsetenv("SERMO_CLI_BASE_URL");
 
     CHECK(config_clear_key() == 0);
     CHECK(config_load(&c) == 0);
@@ -492,7 +492,7 @@ static void test_config(void)
     rmdir(nested);
     rmdir(root);
     if (saved)
-        setenv("FCUBA_BASE_URL", saved, 1);
+        setenv("SERMO_CLI_BASE_URL", saved, 1);
     free(saved);
 }
 
@@ -534,7 +534,7 @@ static void test_http_bodies(void)
     HttpRequest post = {.method = "POST", .path_or_url = "/test/echo", .body = "{\"ñ\":1}",
                         .content_type = "application/json", .auth_bearer = "tok"};
     CHECK(http_request(&post, &r) == 0);
-    CHECK_STR(r.data, "POST|application/json|Bearer tok|fcuba_minimal/0.1|application/json|{\"ñ\":1}");
+    CHECK_STR(r.data, "POST|application/json|Bearer tok|sermo_cli/0.1|application/json|{\"ñ\":1}");
     http_response_free(&r);
 }
 
@@ -575,7 +575,7 @@ static void test_http_cleartext_key(void)
 static void test_api(void)
 {
     Config c = {.api_key = "good-key"};
-    snprintf(c.base_url, sizeof c.base_url, "%s/", getenv("FCUBA_BASE_URL"));
+    snprintf(c.base_url, sizeof c.base_url, "%s/", getenv("SERMO_CLI_BASE_URL"));
     Api *api = api_new(&c);
     char *body = NULL;
     CHECK(api_call(api, "GET", "/api/v1/me", NULL, &body) == 200);
@@ -776,7 +776,7 @@ static int draft_refused(const char *path)
 
 static void test_drafts(void)
 {
-    char dir[] = "/tmp/fcuba-test-XXXXXX";
+    char dir[] = "/tmp/sermo_cli-test-XXXXXX";
     CHECK(mkdtemp(dir) != NULL);
     const char *old = getenv("TMPDIR");
     char *saved = old ? xstrdup(old) : NULL;
@@ -808,7 +808,7 @@ static void test_drafts(void)
 
     CHECK(chmod(dir, 0777) == 0); /* anyone could swap files here */
     path = draft_create("x");
-    CHECK(path && !strncmp(path, "/tmp/fcuba-", 11));
+    CHECK(path && !strncmp(path, "/tmp/sermo_cli-", 11));
     unlink(path);
     free(path);
     CHECK(chmod(dir, 01777) == 0);
@@ -925,7 +925,7 @@ int main(void)
     test_connect_share();
     test_config();
     CHECK(http_global_init() == 0);
-    if (getenv("FCUBA_BASE_URL")) {
+    if (getenv("SERMO_CLI_BASE_URL")) {
         test_http_status();
         test_http_bodies();
         test_http_errors();
@@ -933,7 +933,7 @@ int main(void)
         test_http_targets();
         test_http_cleartext_key();
     } else {
-        check(0, "FCUBA_BASE_URL not set; run through make test", __LINE__);
+        check(0, "SERMO_CLI_BASE_URL not set; run through make test", __LINE__);
     }
     http_global_free();
     printf("unit tests: %d failure(s)\n", failures);

@@ -51,7 +51,7 @@ void api_error(const Api *a, int status, const char *body, sb_t *error)
         return;
     }
     if (status == 401 && a->config.api_key[0]) {
-        sb_append(error, "Clave API inválida o revocada. Ejecuta: fcuba login");
+        sb_append(error, "Clave API inválida o revocada. Ejecuta: sermo_cli login");
         return;
     }
     Json *j = body ? json_parse(body, strlen(body)) : NULL;
