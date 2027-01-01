@@ -169,6 +169,12 @@ class Cli(unittest.TestCase):
             self.assertEqual(self.write(args, body + "\n"), (out, ""), args)
             self.assertEqual(mock_server.WRITES, [(method, path, sent)], args)
 
+    def test_new_chat_matches_accented_username_case_insensitively(self):
+        self.login()
+        self.assertEqual(self.write(["new-chat", "ángel", "Hola"], "hola\n"), ("8\n", ""))
+        self.assertEqual(mock_server.WRITES, [("POST", "/api/v1/conversations",
+                                               {"title": "Hola", "recipientIds": [9], "body": "hola"})])
+
     def test_write_refusals_show_the_server_message_and_are_not_retried(self):
         self.login()
         for thread_id, message in (("403", "El hilo está cerrado"), ("429", "Espera un poco")):

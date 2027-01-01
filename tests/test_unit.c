@@ -625,6 +625,14 @@ static void test_quote_breakout(void)
         CHECK(strstr(out, kept[i]) != NULL && quote_holds(out));
         free(out);
     }
+    /* A nested quote with ordinary formatting that also appeared earlier must be kept. */
+    char *nested_ok = quoted("[B]hi[/B] [QUOTE=x][B]a[/B][/QUOTE]");
+    CHECK(strstr(nested_ok, "[QUOTE=x][B]a[/B][/QUOTE]") != NULL);
+    free(nested_ok);
+    /* Text inside a closed code block is literal for Sermo: brackets there are not tags. */
+    char *code_ok = quoted("[CODE]$_POST[email]; row[url][/CODE]");
+    CHECK(strstr(code_ok, "$_POST[email]; row[url][/CODE]") != NULL);
+    free(code_ok);
     /* An unclosed literal tag in the post must not swallow the closing tag of our quote. */
     static const char *const dangling[][2] = {{"texto [CODE]", "[ CODE]"}, {"texto [PLAIN]", "[ PLAIN]"},
                                               {"texto [CODE=rich]", "[ CODE=rich]"}, {"texto [icode]", "[ icode]"}};

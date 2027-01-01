@@ -59,7 +59,8 @@ FIXTURES.update({
         {"id": 141, "position": 1, "author": ALICE, "createdAt": WHEN, "bodyHtml": "<p>responde</p>"}]},
     "/api/v1/posts/140": {"id": 140, "author": ALICE, "bodySource": "abre [b]hilo[/b]"},
     "/api/v1/posts/141": {"id": 141, "author": ALICE, "bodySource": "responde\x1b[31m\r\nfin"},
-    "/api/v1/users": {"items": [{"id": 7, "username": "Bobby"}, {"id": 5, "username": "bob"}]},
+    "/api/v1/users": {"items": [{"id": 7, "username": "Bobby"}, {"id": 5, "username": "bob"},
+                                     {"id": 9, "username": "Ángel"}]},
 })
 # Task 2: an unread thread with two pages, an unread conversation, latest activity and message lookup.
 UNREAD_THREAD = dict(thread(15, "Nuevo", False), replyCount=21, isUnread=True, readPosition=19)

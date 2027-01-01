@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <wctype.h>
 
 static long ascii_lower(long c)
 {
@@ -111,7 +112,9 @@ static int same_name(const char *a, const char *b)
     while (la && lb) {
         long ca, cb;
         size_t na = utf8_next(a, la, &ca), nb = utf8_next(b, lb, &cb);
-        if (ca != cb && (ca < 0x80 ? ascii_lower(ca) : ca) != (cb < 0x80 ? ascii_lower(cb) : cb))
+        int same = ca < 0x80 && cb < 0x80 ? ascii_lower(ca) == ascii_lower(cb)
+                                           : towlower((wint_t)ca) == towlower((wint_t)cb);
+        if (!same)
             return 0;
         a += na;
         la -= na;
@@ -250,33 +253,70 @@ static void hide(const char *s, char *hidden, size_t len)
     }
 }
 
-/* Position of the first tag that opens name, or SIZE_MAX. */
-static size_t first_opener(const char *s, const char *name, size_t n)
+typedef struct {
+    size_t pos;
+    char name[11];
+} Open;
+
+/* Name and direction of the tag head at s[i], space for its end (only present/absent matters). */
+static size_t tag_head(const char *s, size_t i, int *closing, char name[11])
 {
-    for (size_t i = 0; s[i]; i++)
-        if (s[i] == '[' && ci_eq(s + i + 1, name, n) && s[i + n + 1] && strchr("]= ", s[i + n + 1]))
-            return i;
-    return SIZE_MAX;
+    if (s[i] != '[')
+        return 0;
+    *closing = s[i + 1] == '/';
+    size_t p = i + 1 + (size_t)*closing, n = 0;
+    while (n < 10 && ((s[p + n] >= 'a' && s[p + n] <= 'z') || (s[p + n] >= 'A' && s[p + n] <= 'Z'))) {
+        char c = s[p + n];
+        name[n++] = c >= 'a' && c <= 'z' ? (char)(c - 32) : c;
+    }
+    name[n] = '\0';
+    p += n;
+    if (!n)
+        return 0;
+    if (*closing)
+        return s[p] == ']' ? p + 1 - i : 0;
+    if (s[p] == ']' || s[p] == '=')
+        return p + 1 - i;
+    return 0;
 }
 
-/* For each closer of another tag, where that tag was first opened: such a closer drops a quote
- * opened after that point. SIZE_MAX elsewhere. */
-static size_t *closer_reach(const char *s, size_t len)
+/* For each closer, the opener it closes in Sermo's stack pairing (a closer closes and drops
+ * anything opened inside it), or SIZE_MAX. QUOTE closers are left to pair(). */
+static size_t *closer_reach(const char *s, size_t len, const char *hidden)
 {
     size_t *reach = xmalloc((len + 1) * sizeof *reach);
+    Open *stack = NULL;
+    size_t depth = 0;
     for (size_t i = 0; i < len; i++) {
         reach[i] = SIZE_MAX;
-        size_t n = s[i] == '[' && s[i + 1] == '/' ? name_length(s + i + 2) : 0;
-        if (n && s[i + n + 2] == ']' && !(n == 5 && ci_eq(s + i + 2, "QUOTE", 5)))
-            reach[i] = first_opener(s, s + i + 2, n);
+        char name[11];
+        int closing;
+        if (hidden[i] || !tag_head(s, i, &closing, name))
+            continue;
+        if (!closing) {
+            stack = xrealloc(stack, (depth + 1) * sizeof *stack);
+            stack[depth].pos = i;
+            memcpy(stack[depth].name, name, sizeof name);
+            depth++;
+            continue;
+        }
+        size_t d = depth;
+        while (d > 0 && strcmp(stack[d - 1].name, name) != 0)
+            d--;
+        if (d > 0) {
+            if (strcmp(name, "QUOTE") != 0)
+                reach[i] = stack[d - 1].pos;
+            depth = d - 1;
+        }
     }
+    free(stack);
     return reach;
 }
 
 static int undisturbed(const size_t *reach, size_t from, size_t to)
 {
     for (size_t i = from; i < to; i++)
-        if (reach[i] < from)
+        if (reach[i] != SIZE_MAX && reach[i] < from)
             return 0;
     return 1;
 }
@@ -311,12 +351,9 @@ static size_t find_tags(const char *s, Tag **tags)
 }
 
 /* Marks the pairs that are safe to keep. */
-static void pair(const char *s, size_t len, Tag *tags, size_t count)
+static void pair(const char *s, size_t len, Tag *tags, size_t count, const char *hidden)
 {
-    char *hidden = xmalloc(len + 1);
-    memset(hidden, 0, len + 1);
-    hide(s, hidden, len);
-    size_t *reach = closer_reach(s, len);
+    size_t *reach = closer_reach(s, len, hidden);
     /* Inside rich code the server ignores quote openers. */
     size_t rich = first_rich(s);
     size_t *open = xmalloc((count + 1) * sizeof *open), depth = 0;
@@ -335,7 +372,6 @@ static void pair(const char *s, size_t len, Tag *tags, size_t count)
     }
     free(open);
     free(reach);
-    free(hidden);
 }
 
 /* Appends source with every quote tag outside a safe pair broken by a space after its bracket,
@@ -353,9 +389,11 @@ static int by_position(const void *a, const void *b)
 }
 
 /* An unclosed literal opener would swallow our closing tag, so it is broken as well. */
-static void add_dangling_literals(const char *s, size_t len, size_t **breaks, size_t *count)
+static void add_dangling_literals(const char *s, size_t len, const char *hidden, size_t **breaks, size_t *count)
 {
     for (size_t i = 0; i < len; i++) {
+        if (hidden[i])
+            continue;
         size_t n = s[i] == '[' ? name_length(s + i + 1) : 0;
         char next = n ? s[i + n + 1] : '\0';
         if (n && next && strchr("]= ", next) && is_literal_name(s + i + 1, n) && !literal_end(s, i, n))
@@ -367,13 +405,17 @@ static void append_balanced(sb_t *out, const char *source)
 {
     Tag *tags = NULL;
     size_t len = strlen(source), done = 0;
+    char *hidden = xmalloc(len + 1);
+    memset(hidden, 0, len + 1);
+    hide(source, hidden, len);
     size_t count = find_tags(source, &tags);
-    pair(source, len, tags, count);
+    pair(source, len, tags, count, hidden);
     size_t *breaks = NULL, total = 0;
     for (size_t i = 0; i < count; i++)
         if (!tags[i].kept)
             add_break(&breaks, &total, tags[i].at);
-    add_dangling_literals(source, len, &breaks, &total);
+    add_dangling_literals(source, len, hidden, &breaks, &total);
+    free(hidden);
     qsort(breaks, total, sizeof *breaks, by_position);
     for (size_t i = 0; i < total; i++) {
         sb_appendn(out, source + done, breaks[i] + 1 - done);
