@@ -214,11 +214,13 @@ class Cli(unittest.TestCase):
 
 UP, DOWN, ESC = b"\x1b[A", b"\x1b[B", b"\x1b"
 # Every escape sequence the TUI itself may write; anything else came from the server.
-OWN_ESCAPES = re.compile(rb"\x1b\[(\?1049[hl]|\?25[hl]|\d+;1H|2K|2J|7m|0m)")
+OWN_ESCAPES = re.compile(rb"\x1b\[(\?1049[hl]|\?25[hl]|\d+;1H|2K|2J|7m|0m|1;3[36]m)")
 
 
-class Tui(unittest.TestCase):
-    def start(self, key=None, command="tui", editor=None):
+class Terminal(unittest.TestCase):
+    """A client running on a pseudo-terminal."""
+
+    def start(self, key=None, command="tui", editor=None, no_color=""):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         if key:
@@ -236,7 +238,9 @@ class Tui(unittest.TestCase):
             os.chmod(editor, 0o700)
         env.update(EDITOR=editor, TMPDIR=tmp.name, FAKE_REPLY=self.reply, FAKE_SEEN=self.seen)
         env.pop("VISUAL", None)
+        env["NO_COLOR"] = no_color
         del mock_server.WRITES[:]
+        del mock_server.READS[:]
         self.master, self.slave = pty.openpty()
         self.addCleanup(os.close, self.master)
         self.addCleanup(os.close, self.slave)
@@ -257,8 +261,8 @@ class Tui(unittest.TestCase):
             return True
         return False
 
-    def see(self, *texts, since=0):
-        deadline = time.monotonic() + 10
+    def see(self, *texts, since=0, wait=10):
+        deadline = time.monotonic() + wait
         while not all(t.encode() in self.output[since:] for t in texts):
             if time.monotonic() > deadline:
                 self.fail(f"{texts} not in {self.output[since:][-2000:]!r}")
@@ -283,6 +287,29 @@ class Tui(unittest.TestCase):
         for bad in (b"\x1b", b"\x07", b"\xc2\x9b"):
             self.assertNotIn(bad, rest)
 
+    def will_write(self, text):
+        with open(self.reply, "w", encoding="utf-8") as out:
+            out.write(text)
+
+    def edited(self):
+        """What the editor was given: [path, mode, content]."""
+        with open(self.seen, encoding="utf-8") as src:
+            return json.load(src)
+
+    def drafts(self):
+        return [name for name in os.listdir(self.tmp) if name.startswith("fcuba-")]
+
+    def open_two_posts(self):
+        self.start("good-key")
+        self.see("Foro Libre")
+        self.press(b"/dos\r", "Dos")
+        self.press(b"\r", "\x1b[7m--- #0 alice", "responde")
+
+    def quit(self, keys=b"qqq"):
+        os.write(self.master, keys)
+        self.finish()
+
+class Tui(Terminal):
     def test_browse_forum_thread_and_pages(self):
         self.start()
         self.see("Comunidad", "Foro Libre (7)")
@@ -329,28 +356,6 @@ class Tui(unittest.TestCase):
         self.see("Foro Lib", since=mark)
         self.assertNotIn(b"Foro Libre", self.output[mark:])
         os.write(self.master, b"q")
-        self.finish()
-
-    def will_write(self, text):
-        with open(self.reply, "w", encoding="utf-8") as out:
-            out.write(text)
-
-    def edited(self):
-        """What the editor was given: [path, mode, content]."""
-        with open(self.seen, encoding="utf-8") as src:
-            return json.load(src)
-
-    def drafts(self):
-        return [name for name in os.listdir(self.tmp) if name.startswith("fcuba-")]
-
-    def open_two_posts(self):
-        self.start("good-key")
-        self.see("Foro Libre")
-        self.press(b"/dos\r", "Dos")
-        self.press(b"\r", "\x1b[7m--- #0 alice", "responde")
-
-    def quit(self, keys=b"qqq"):
-        os.write(self.master, keys)
         self.finish()
 
     def test_reply_quote_and_edit(self):
@@ -521,6 +526,134 @@ class Tui(unittest.TestCase):
             self.see("Foro Libre")
             self.proc.send_signal(number)
             self.finish(-number)
+
+
+MARK = "\x1b[1;33m*\x1b[0m"
+ON_RECENT = UP * 4 + b"\r"  # from the first forum up to [Recientes]
+ON_ALERTS = UP * 3 + b"\r"
+
+
+class Everyday(Terminal):
+    """Task 2: opening targets, unread marks, refresh, colour and keys."""
+
+    def fixture(self, path, value):
+        self.addCleanup(mock_server.FIXTURES.__setitem__, path, mock_server.FIXTURES[path])
+        mock_server.FIXTURES[path] = value
+
+    def opened(self, key="good-key", **kwargs):
+        self.start(key, **kwargs)
+        self.see("Foro Libre")
+
+    def test_guest_sees_recent_threads_without_marks_or_writes(self):
+        self.opened(None)
+        self.see("[Recientes]")
+        mark = self.press(ON_RECENT, "Nuevo —", "Normal —")
+        self.assertNotIn(b"*", self.output[mark:])
+        self.press(b"u", "Se necesita una clave API")
+        self.press(b"\r", "#0 alice", "inicio")
+        self.assertEqual(mock_server.WRITES, [])
+        self.assertNotIn("/api/v1/nodes/unread", mock_server.READS)
+        self.quit()
+
+    def test_unread_marks_first_unread_and_mark_read(self):
+        self.opened()
+        self.press(UP, MARK + " Foro Libre")  # the selected row is inverted, not coloured
+        self.press(DOWN, "\x1b[7m  * Foro Libre")
+        self.press(ON_RECENT, "\x1b[7m* Nuevo")
+        self.press(b"j", MARK + " Nuevo")
+        self.press(b"k", "\x1b[7m* Nuevo")
+        self.press(b"u", "\x1b[7m--- #21 alice", "sin leer", "página 2 de 2")
+        self.assertEqual(mock_server.WRITES, [("PUT", "/api/v1/threads/15/read", {"position": 21})])
+        del mock_server.READS[:]
+        self.press(b"b", "Normal —", "? ayuda")
+        self.assertIn("/api/v1/thread-rankings", mock_server.READS)
+        self.quit(b"qq")
+
+    def test_search_result_opens_its_page_and_post(self):
+        self.opened(None)
+        self.press(b"/lejos\r", "Nuevo: x")
+        self.press(b"\r", "\x1b[7m--- #21 alice", "página 2 de 2")
+        self.quit()
+
+    def test_alerts_open_their_target_and_are_marked_read(self):
+        def alert(nid, url):
+            return {"id": nid, "type": "reply", "read": False, "contentTitle": f"aviso{nid}", "url": url}
+
+        self.fixture("/api/v1/notifications", {"items": [
+            alert(1, "/posts/1521"), alert(2, "/threads/10"), alert(3, "/conversations/4"),
+            alert(4, "/conversations/messages/61"), alert(5, "/credits"), alert(6, "/threads/999")]})
+        self.opened()
+        self.press(ON_ALERTS, "aviso1")
+        cases = ((b"", "\x1b[7m--- #21 alice", 1), (b"j", "Hola mundo", 2), (b"j", "anterior", 3),
+                 (b"j", "\x1b[7m--- alice", 4))
+        for keys, shown, nid in cases:
+            del mock_server.WRITES[:]
+            self.press(keys + b"\r", shown)
+            self.assertIn(("PUT", "/api/v1/notifications/read", {"ids": [nid]}), mock_server.WRITES, nid)
+            del mock_server.READS[:]
+            self.press(b"b", "aviso6", "? ayuda")
+            self.assertIn("/api/v1/notifications", mock_server.READS, nid)
+        del mock_server.WRITES[:]
+        self.press(b"j\r", "No se puede abrir esta alerta")
+        self.press(b"j\r", "No encontrado", "aviso6")
+        self.assertEqual(mock_server.WRITES, [])
+        self.quit(b"qq")
+
+    def test_open_conversation_is_marked_read_and_refreshes(self):
+        self.fixture("/api/v1/conversations", {"items": [
+            {"id": 4, "title": "Reciente", "isUnread": True, "newestMessage": None}]})
+        self.opened()
+        self.press(UP * 2 + b"\r", "\x1b[7m* Reciente")
+        self.press(b"\r", "avisado")
+        self.assertEqual(mock_server.WRITES, [("PUT", "/api/v1/conversations/4/read", {})])
+        old = mock_server.FIXTURES["/api/v1/conversations/4/messages"]
+        new = dict(old["items"][1], id=62, bodyHtml="<p>recien llegado</p>")
+        self.fixture("/api/v1/conversations/4/messages", {"total": None, "items": old["items"] + [new]})
+        mark = len(self.output)
+        self.see("recien llegado", since=mark, wait=25)
+        frame = self.output[self.output.rindex(b"\x1b[2;1H"):]
+        self.assertEqual(frame.count(b"recien llegado"), 1)
+        self.assertNotIn(b"Cargando", self.output[mark:])
+        self.quit()
+
+    def test_top_bottom_and_position(self):
+        self.start("good-key")
+        self.see("Foro Libre")
+        self.press(b"/dos\r", "Dos")
+        self.resize(5, 80)
+        self.press(b"\r", "1-3 de 5")
+        self.press(b"G", "3-5 de 5", "responde")
+        self.press(b"g", "1-3 de 5")
+        self.press(b"b", "Dos: x")
+        self.press(b"b", "Foro Libre")
+        self.press(b"G", "\x1b[7m  * Foro Libre")
+        self.press(b"g", "\x1b[7m[Recientes]")
+        self.quit(b"q")
+
+    def test_help_overlay_and_contextual_keys(self):
+        self.opened(None)
+        self.see("/ buscar")
+        self.press(b"?", "AvPág", "primero / último")
+        self.press(b"x", "/ buscar")
+        mark = self.press(b"/dos\r", "Dos: x")
+        self.assertNotIn("/ buscar".encode(), self.output[mark:].split(b"Dos: x")[-1])
+        mark = self.press(b"\r", "n/p mensaje")
+        self.assertNotIn(b"c responder", self.output[mark:])
+        self.quit()
+
+    def test_colour_and_no_color(self):
+        for no_color in ("", "1"):
+            self.opened(no_color=no_color)
+            self.press(b"/dos\r", "Dos")
+            self.press(b"\r", "responde")
+            self.assertEqual(b"\x1b[1;36m--- #1" in self.output, not no_color)
+            self.press(b"b", "Dos: x", "? ayuda")
+            self.press(b"b", "Foro Libre", "? ayuda")
+            self.press(UP, "Comunidad")
+            self.assertEqual(MARK.encode() in self.output, not no_color)
+            if no_color:
+                self.assertNotIn(b"\x1b[1;3", self.output)
+            self.quit(b"q")
 
 
 def main():

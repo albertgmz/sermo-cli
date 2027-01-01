@@ -62,22 +62,39 @@ conserva y se muestra su ruta.
 
 ## Terminal UI keys
 
-| Key                  | Action                                      |
-|----------------------|---------------------------------------------|
-| Up/Down, `k`/`j`     | Move or scroll one line                     |
-| PgUp, PgDn, Space    | Scroll one screen                           |
-| Enter                | Open (`[Alertas]` and `[Chats]` are on top) |
-| Esc, `b`             | Back                                        |
-| `q`                  | Back; quit on the forum list                |
-| `<` `>`              | Previous / next page                        |
-| `/`                  | Search (from the forum list)                |
-| `r`                  | Reload                                      |
-| `?`                  | Show or hide the key help                   |
-| `n` `p`              | Seleccionar mensaje siguiente / anterior    |
-| `c`                  | Responder; hilo o chat nuevo en las listas  |
-| `R`                  | Responder citando el mensaje seleccionado   |
-| `e`                  | Editar el mensaje seleccionado (hilos)      |
-| `d`                  | Borrar el seleccionado (`s/n`); si es el primero, el hilo |
+| Key                  | Action                                                       |
+|----------------------|--------------------------------------------------------------|
+| Up/Down, `k`/`j`     | Move or scroll one line                                      |
+| PgUp, PgDn, Space    | Scroll one screen                                            |
+| `g` / `G`            | Ir al principio / al final                                   |
+| Enter                | Open (`[Recientes]`, `[Alertas]` and `[Chats]` are on top)   |
+| Esc, `b`             | Back                                                         |
+| `q`                  | Back; quit on the forum list                                 |
+| `<` `>`              | Previous / next page                                         |
+| `/`                  | Search (from the forum list)                                 |
+| `r`                  | Reload                                                       |
+| `?`                  | Ayuda completa; cualquier tecla la cierra                    |
+| `u`                  | Abrir el hilo en el primer mensaje no leído                  |
+| `n` `p`              | Seleccionar mensaje siguiente / anterior                     |
+| `c`                  | Responder; hilo o chat nuevo en las listas                   |
+| `R`                  | Responder citando el mensaje seleccionado                    |
+| `e`                  | Editar el mensaje seleccionado (hilos)                       |
+| `d`                  | Borrar el seleccionado (`s/n`); si es el primero, el hilo    |
+
+La última línea muestra las teclas que sirven en la pantalla actual.
+
+## Uso diario
+
+- `[Recientes]` muestra los 20 hilos con actividad más reciente de todos los foros
+  (`GET /api/v1/thread-rankings?by=latestPosts`); funciona sin cuenta.
+- Enter en un resultado de búsqueda abre la página del mensaje encontrado y lo deja seleccionado.
+- Enter en una alerta abre su hilo, mensaje o conversación y la marca como leída. Las que apuntan a otra cosa
+  (créditos, perfiles, recursos...) solo dan un aviso.
+- Con clave, los foros e hilos sin leer llevan `*`; ver un hilo o una conversación los marca como leídos. Sin cuenta
+  no hay marcas y no se escribe nada.
+- La conversación abierta se actualiza sola cada 15 segundos (peticiones normales, sin WebSocket).
+- En hilos y conversaciones el título indica las líneas visibles (`12-31 de 240`) de la página actual.
+- Las cabeceras de los mensajes y las marcas van en color, salvo que `NO_COLOR` tenga algún valor.
 
 ## Tests
 
@@ -87,14 +104,15 @@ conserva y se muestra su ruta.
 
 ## Footprint
 
-Measured on Linux x86-64: binary 754 KiB (772,328 bytes); resident memory of the UI on a thread screen about 4 MB
+Measured on Linux x86-64: binary 762 KiB (780,520 bytes); resident memory of the UI on a thread screen about 4 MB
 (guest, over HTTPS).
 
 ## Known limits
 
 - Conversation messages cannot be edited or quoted; drafts kept after a failure are resent by hand.
 - Requests are synchronous; the UI waits while "Cargando..." is shown (20 s timeout).
-- A search result opens its thread on page 1, not on the matching post.
-- Alerts are listed but cannot be opened.
+- Opening a conversation from the chat list or a conversation alert starts at its oldest page; the automatic refresh
+  follows new messages only when you are at the end of the last page.
+- `[Recientes]` is a single page of 20 threads.
 - No images or attachments, no mouse, no themes.
 - `fcuba threads` leaves the date column empty when the server sends no `bumpedAt`.

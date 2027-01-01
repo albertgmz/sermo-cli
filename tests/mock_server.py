@@ -61,6 +61,31 @@ FIXTURES.update({
     "/api/v1/posts/141": {"id": 141, "author": ALICE, "bodySource": "responde\x1b[31m\r\nfin"},
     "/api/v1/users": {"items": [{"id": 7, "username": "Bobby"}, {"id": 5, "username": "bob"}]},
 })
+# Task 2: an unread thread with two pages, an unread conversation, latest activity and message lookup.
+UNREAD_THREAD = dict(thread(15, "Nuevo", False), replyCount=21, isUnread=True, readPosition=19)
+FIXTURES.update({
+    "/api/v1/nodes/unread": {"nodeIds": [44]},
+    "/api/v1/thread-rankings": {"items": [UNREAD_THREAD, dict(thread(10, "Normal", False), isUnread=False)]},
+    "/api/v1/threads/15": {"thread": UNREAD_THREAD},
+    "/api/v1/threads/15/posts": {"items": [
+        {"id": 1500, "position": 0, "author": ALICE, "createdAt": WHEN, "bodyHtml": "<p>inicio</p>"}]},
+    "/api/v1/threads/15/unread": {"threadId": 15, "postId": 1521, "position": 21},
+    "/api/v1/posts/1521": {"id": 1521, "threadId": 15, "position": 21, "author": ALICE},
+    "/api/v1/conversations/4": {"id": 4, "title": "Reciente", "messageCount": 2, "isUnread": True},
+    "/api/v1/conversations/4/messages": {"total": None, "items": [
+        {"id": 60, "author": ALICE, "createdAt": WHEN, "bodyHtml": "<p>anterior</p>"},
+        {"id": 61, "author": ALICE, "createdAt": WHEN, "bodyHtml": "<p>avisado</p>"}]},
+    "/api/v1/conversation-messages/61/location": {"conversationId": 4, "messageId": 61, "page": 1},
+})
+PAGE2["/api/v1/threads/15/posts"] = {"items": [
+    {"id": 1520, "position": 20, "author": ALICE, "createdAt": WHEN, "bodyHtml": "<p>visto</p>"},
+    {"id": 1521, "position": 21, "author": ALICE, "createdAt": WHEN, "bodyHtml": "<p>sin leer</p>"}]}
+SEARCHES = {
+    "q=falsa&limit=20": [{"post": {"id": 300, "excerpt": "x"}, "thread": {"id": 13, "title": "Falsa"}}],
+    "q=dos&limit=20": [{"post": {"id": 140, "excerpt": "x"}, "thread": {"id": 14, "title": "Dos"}}],
+    "q=lejos&limit=20": [{"post": {"id": 1521, "position": 21, "excerpt": "x"},
+                          "thread": {"id": 15, "title": "Nuevo"}}],
+}
 # (method, path) -> (status, response). Everything a test writes ends up in WRITES.
 ANSWERS = {
     ("POST", "/api/v1/nodes/44/threads"): (201, {"thread": {"id": 77}, "post": {"id": 770}}),
@@ -77,7 +102,13 @@ ANSWERS = {
     ("POST", "/api/v1/threads/429/posts"): (429, {"error": {"message": "Espera un poco"}}),
     ("POST", "/api/v1/threads/401/posts"): (401, {"error": {"message": "unauthorized"}}),
 }
+ANSWERS.update({
+    ("PUT", "/api/v1/notifications/read"): (200, {"unreadCount": 0}),
+    ("PUT", "/api/v1/threads/15/read"): (200, {"readPosition": 21}),
+    ("PUT", "/api/v1/conversations/4/read"): (200, {"ok": True}),
+})
 WRITES = []
+READS = []
 PRIVATE = ("/api/v1/users", "/api/v1/me", "/api/v1/notifications", "/api/v1/conversations")
 
 
@@ -110,6 +141,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_data(status, data)
 
     def do_PATCH(self):
+        self.write_api()
+
+    def do_PUT(self):
         self.write_api()
 
     def do_DELETE(self):
@@ -157,6 +191,7 @@ class Handler(BaseHTTPRequestHandler):
     def api(self, path, query):
         auth = self.headers["Authorization"]
         private = path.startswith(PRIVATE)
+        READS.append(path)
         if auth not in (None, "Bearer " + KEY) or (private and auth is None):
             self.send_data(401, {"error": {"message": "unauthorized"}})
         elif path == "/api/v1/me":
@@ -166,12 +201,8 @@ class Handler(BaseHTTPRequestHandler):
             data = dict(pages[path])
             if path == "/api/v1/search":
                 data["query"] = query
-                if query == "q=falsa&limit=20":
-                    data["items"] = [{"post": {"id": 300, "excerpt": "x"}, "thread": {"id": 13, "title": "Falsa"}}]
-                elif query == "q=dos&limit=20":
-                    data["items"] = [{"post": {"id": 140, "excerpt": "x"}, "thread": {"id": 14, "title": "Dos"}}]
-                elif query != "q=hola%20mundo&limit=20":
-                    data["items"] = []
+                if query != "q=hola%20mundo&limit=20":
+                    data["items"] = SEARCHES.get(query, [])
             self.send_data(200, data)
         else:
             self.send_data(404, {"error": {"message": "No encontrado"}})

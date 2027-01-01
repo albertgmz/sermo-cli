@@ -291,6 +291,26 @@ static int mode_of(const char *path)
     return stat(path, &st) == 0 ? (int)(st.st_mode & 0777) : -1;
 }
 
+static void check_target(const char *url, TargetKind kind, long long id, int line)
+{
+    long long got = -1;
+    check(tui_target(url, &got) == kind && got == id, url ? url : "(null)", line);
+}
+
+static void test_target(void)
+{
+    check_target("/threads/10", TARGET_THREAD, 10, __LINE__);
+    check_target("/posts/1521", TARGET_POST, 1521, __LINE__);
+    check_target("/conversations/3", TARGET_CHAT, 3, __LINE__);
+    check_target("/chats/3", TARGET_CHAT, 3, __LINE__);
+    check_target("/conversations/messages/61", TARGET_MESSAGE, 61, __LINE__);
+    const char *const none[] = {NULL,          "",           "/x",           "/threads/",  "/threads/0",
+                                "/threads/1x", "/threads/-1", "/posts/1/../2", "/credits",
+                                "https://evil/threads/1", "/threads/99999999999999999999"};
+    for (size_t i = 0; i < sizeof none / sizeof none[0]; i++)
+        check_target(none[i], TARGET_NONE, 0, __LINE__);
+}
+
 static void write_text(const char *path, const char *text)
 {
     FILE *f = fopen(path, "w");
@@ -550,6 +570,7 @@ int main(void)
     test_wrap();
     test_fit();
     test_keys();
+    test_target();
     test_invalid_utf8();
     test_write();
     test_connect_share();

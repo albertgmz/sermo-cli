@@ -6,156 +6,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <unistd.h>
-#include <wchar.h>
 
 #include "api.h"
-#include "html.h"
-#include "json.h"
 #include "term.h"
 #include "tui_screen.h"
-
-#define PAGE_SIZE 20
-#define HELP "jk mover · AvPág · Enter · b atrás · <> pág · r · / buscar · n/p c R e d · q"
-
-/* Text -------------------------------------------------------------------- */
-
-/* Length and columns of the first character; columns < 0 if unprintable. */
-static size_t glyph(const char *s, size_t left, int *cols)
-{
-    long wc;
-    size_t n = utf8_next(s, left, &wc);
-    *cols = wc < 0 ? -1 : wcwidth((wchar_t)wc);
-    return n;
-}
-
-void tui_fit(sb_t *out, const char *s, int cols, int pad)
-{
-    size_t left = strlen(s);
-    int used = 0;
-    sb_append(out, "");
-    while (left) {
-        int width;
-        size_t n = glyph(s, left, &width);
-        int shown = width < 0 ? 1 : width;
-        if (used + shown > cols)
-            break;
-        sb_appendn(out, width < 0 ? "?" : s, width < 0 ? 1 : n);
-        used += shown;
-        s += n;
-        left -= n;
-    }
-    for (; pad && used < cols; used++)
-        sb_append(out, " ");
-}
-
-/* Bytes of s that fit in width columns; *space is the last place to break at (0 if none). */
-static size_t fit_length(const char *s, size_t len, int width, size_t *space)
-{
-    size_t i = 0;
-    int used = 0, word = 0;
-    *space = 0;
-    while (i < len) {
-        int cols;
-        size_t n = glyph(s + i, len - i, &cols);
-        cols = cols < 0 ? 1 : cols;
-        if (i && used + cols > width)
-            break;
-        if (s[i] != ' ')
-            word = 1;
-        else if (word)
-            *space = i; /* leading indentation is not a break point */
-        used += cols;
-        i += n;
-    }
-    return i;
-}
-
-/* Bytes of s that go on a line of width columns; *next is where the following line starts. */
-static size_t wrap_point(const char *s, size_t len, int width, size_t *next)
-{
-    size_t space;
-    size_t cut = fit_length(s, len, width, &space);
-    *next = len;
-    if (cut == len)
-        return len;
-    if (s[cut] != ' ' && space)
-        cut = space;
-    *next = cut;
-    while (*next < len && s[*next] == ' ')
-        (*next)++;
-    while (cut && s[cut - 1] == ' ')
-        cut--;
-    return cut;
-}
-
-static void wrap_line(const char *s, size_t len, int width, sb_t *out)
-{
-    int continued = 0;
-    do {
-        /* A continuation must not pass for a post header either. */
-        int guard = continued && looks_like_header(s, len);
-        if (guard)
-            sb_append(out, " ");
-        continued = 1;
-        size_t next;
-        size_t cut = wrap_point(s, len, width - guard, &next);
-        sb_appendn(out, s, cut);
-        sb_append(out, "\n");
-        s += next;
-        len -= next;
-    } while (len);
-}
-
-void tui_wrap(const char *text, int width, sb_t *out)
-{
-    sb_t flat = {0};
-    sb_append(&flat, "");
-    for (; *text; text++) {
-        if (*text == '\t')
-            sb_append(&flat, "    ");
-        else
-            sb_appendn(&flat, text, 1);
-    }
-    const char *line = flat.data;
-    for (;;) {
-        size_t len = strcspn(line, "\n");
-        wrap_line(line, len, width, out);
-        if (!line[len])
-            break;
-        line += len + 1;
-    }
-    sb_free(&flat);
-}
-
-/* Keys -------------------------------------------------------------------- */
-
-static int sequence_key(const char *seq, size_t n)
-{
-    static const struct {
-        const char *tail;
-        int key;
-    } known[] = {{"A", TUI_UP}, {"B", TUI_DOWN}, {"5~", TUI_PGUP}, {"6~", TUI_PGDN}};
-    for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
-        if (strlen(known[i].tail) == n && memcmp(known[i].tail, seq, n) == 0)
-            return known[i].key;
-    return TUI_NONE;
-}
-
-int tui_key(const char *buf, size_t n, size_t *used)
-{
-    *used = 1;
-    if (buf[0] != '\x1b')
-        return (unsigned char)buf[0];
-    if (n < 2 || (buf[1] != '[' && buf[1] != 'O'))
-        return TUI_ESC;
-    size_t end = 2;
-    while (end < n && (buf[end] < 0x40 || buf[end] > 0x7E))
-        end++;
-    *used = end < n ? end + 1 : n;
-    return sequence_key(buf + 2, *used - 2);
-}
 
 /* Screens ----------------------------------------------------------------- */
 
@@ -164,453 +19,15 @@ Screen *tui_current(Tui *t)
     return &t->stack[t->depth - 1];
 }
 
-static int is_text(const Screen *s)
+int tui_is_text(const Screen *s)
 {
     return s->kind == SCR_THREAD || s->kind == SCR_CHAT;
 }
-
-static void content_free(Screen *s)
-{
-    for (size_t i = 0; i < s->count; i++) {
-        free(s->items[i].label);
-        free(s->items[i].name);
-    }
-    free(s->items);
-    for (size_t i = 0; i < s->nposts; i++)
-        free(s->posts[i].author);
-    free(s->posts);
-    s->posts = NULL;
-    s->nposts = 0;
-    free(s->title);
-    sb_free(&s->body);
-    s->items = NULL;
-    s->title = NULL;
-    s->count = 0;
-}
-
-/* Takes ownership of label. */
-static void add_item(Screen *s, char *label, const char *name, long long id, Kind opens)
-{
-    s->items = xrealloc(s->items, (s->count + 1) * sizeof *s->items);
-    s->items[s->count++] = (Item){label, str_oneline(name), id, opens};
-}
-
-static void add_raw(sb_t *sb, const char *text)
-{
-    char *line = str_oneline(text);
-    sb_append(sb, line);
-    free(line);
-}
-
-static void add_text(sb_t *sb, const Json *j)
-{
-    add_raw(sb, json_str(j));
-}
-
-static void add_date(sb_t *sb, const Json *j)
-{
-    char date[17];
-    format_date(json_str(j), date);
-    sb_append(sb, date);
-}
-
-/* Loading ----------------------------------------------------------------- */
 
 void tui_message(Tui *t, const char *text)
 {
     sb_free(&t->message);
     sb_append(&t->message, text);
-}
-
-static Json *get(Tui *t, const char *path)
-{
-    sb_free(&t->message);
-    return api_get_json(t->api, path, &t->message);
-}
-
-static const Json *list_of(Tui *t, const Json *j, const char *name)
-{
-    const Json *list = json_get(j, name);
-    if (json_type(list) == JSON_ARRAY)
-        return list;
-    tui_message(t, "Respuesta inesperada del servidor");
-    return NULL;
-}
-
-static void forum_item(Screen *s, const Json *node)
-{
-    const char *type = json_str(json_get(node, "type"));
-    int category = type && strcmp(type, "category") == 0;
-    sb_t label = {0};
-    sb_appendf(&label, "%*s", (int)(json_int(json_get(node, "depth")) % 8) * 2, "");
-    add_text(&label, json_get(node, "title"));
-    if (!category)
-        sb_appendf(&label, " (%lld)", json_int(json_get(node, "threadCount")));
-    add_item(s, label.data, json_str(json_get(node, "title")), json_int(json_get(node, "id")),
-             category ? SCR_NONE : SCR_THREADS);
-}
-
-static void thread_item(Screen *s, const Json *thread)
-{
-    sb_t label = {0};
-    sb_append(&label, json_bool(json_get(thread, "isSticky")) ? "[Fijo] " : "");
-    add_text(&label, json_get(thread, "title"));
-    sb_append(&label, " — ");
-    add_raw(&label, api_author(json_get(thread, "author")));
-    sb_appendf(&label, " · %lld resp. · ", json_int(json_get(thread, "replyCount")));
-    const Json *date = json_get(thread, "bumpedAt");
-    /* The live API leaves bumpedAt null on most threads. */
-    add_date(&label, json_str(date) ? date : json_get(json_get(thread, "lastPost"), "postedAt"));
-    add_item(s, label.data, json_str(json_get(thread, "title")), json_int(json_get(thread, "id")), SCR_THREAD);
-}
-
-static void search_item(Screen *s, const Json *hit)
-{
-    const Json *thread = json_get(hit, "thread");
-    sb_t label = {0};
-    add_text(&label, json_get(thread, "title"));
-    sb_append(&label, ": ");
-    add_text(&label, json_get(json_get(hit, "post"), "excerpt"));
-    add_item(s, label.data, json_str(json_get(thread, "title")), json_int(json_get(thread, "id")), SCR_THREAD);
-}
-
-static void alert_item(Screen *s, const Json *alert)
-{
-    sb_t label = {0};
-    sb_append(&label, json_bool(json_get(alert, "read")) ? "  " : "* ");
-    add_text(&label, json_get(alert, "type"));
-    sb_append(&label, " ");
-    add_text(&label, json_get(alert, "contentTitle"));
-    sb_append(&label, " ");
-    add_text(&label, json_get(alert, "url"));
-    add_item(s, label.data, NULL, json_int(json_get(alert, "id")), SCR_NONE);
-}
-
-static void chat_item(Screen *s, const Json *chat)
-{
-    sb_t label = {0};
-    sb_append(&label, json_bool(json_get(chat, "isUnread")) ? "* " : "  ");
-    add_text(&label, json_get(chat, "title"));
-    sb_append(&label, " — ");
-    add_text(&label, api_chat_excerpt(chat));
-    add_item(s, label.data, json_str(json_get(chat, "title")), json_int(json_get(chat, "id")), SCR_CHAT);
-}
-
-static void add_each(Screen *s, const Json *list, void (*add)(Screen *, const Json *))
-{
-    for (size_t i = 0; i < json_len(list); i++)
-        add(s, json_at(list, i));
-}
-
-/* GET path and turn every element of "items" into a row. */
-static int load_items(Tui *t, Screen *s, const char *path, void (*add)(Screen *, const Json *))
-{
-    Json *j = get(t, path);
-    const Json *items = j ? list_of(t, j, "items") : NULL;
-    add_each(s, items, add);
-    json_free(j);
-    return items != NULL;
-}
-
-static int load_forums(Tui *t, Screen *s)
-{
-    add_item(s, xstrdup("[Alertas]"), "Alertas", 0, SCR_ALERTS);
-    add_item(s, xstrdup("[Chats]"), "Chats", 0, SCR_CHATS);
-    return load_items(t, s, "/api/v1/nodes", forum_item);
-}
-
-static int load_threads(Tui *t, Screen *s)
-{
-    char path[160];
-    snprintf(path, sizeof path, "/api/v1/nodes/%lld/threads?page=%lld&limit=%d", s->id, s->page, PAGE_SIZE);
-    Json *j = get(t, path);
-    const Json *items = j ? list_of(t, j, "items") : NULL;
-    if (items) {
-        add_each(s, json_get(j, "sticky"), thread_item);
-        add_each(s, items, thread_item);
-        /* Without a total, a full page means there may be another one. */
-        long long seen = (s->page - 1) * PAGE_SIZE + (long long)json_len(items);
-        s->pages = api_pages(j, seen + (json_len(items) == PAGE_SIZE), PAGE_SIZE);
-    }
-    json_free(j);
-    return items != NULL;
-}
-
-static int load_search(Tui *t, Screen *s)
-{
-    char *query = urlencode(s->name);
-    sb_t path = {0};
-    sb_appendf(&path, "/api/v1/search?q=%s&limit=%d", query, PAGE_SIZE);
-    int ok = load_items(t, s, path.data, search_item);
-    sb_free(&path);
-    free(query);
-    return ok;
-}
-
-static int load_alerts(Tui *t, Screen *s)
-{
-    return load_items(t, s, "/api/v1/notifications?limit=20", alert_item);
-}
-
-static int load_chats(Tui *t, Screen *s)
-{
-    return load_items(t, s, "/api/v1/conversations?limit=20", chat_item);
-}
-
-static void add_post(Screen *s, const Json *post)
-{
-    sb_t *body = &s->body;
-    int numbered = s->kind == SCR_THREAD;
-    sb_append(body, body->len ? "\n\n" : "");
-    s->posts = xrealloc(s->posts, (s->nposts + 1) * sizeof *s->posts);
-    s->posts[s->nposts++] = (Post){json_int(json_get(post, "id")), json_int(json_get(post, "position")),
-                                   body->len, str_oneline(api_author(json_get(post, "author")))};
-    sb_append(body, "--- ");
-    if (numbered)
-        sb_appendf(body, "#%lld ", json_int(json_get(post, "position")));
-    add_raw(body, api_author(json_get(post, "author")));
-    sb_append(body, " ");
-    add_date(body, json_get(post, "createdAt"));
-    sb_append(body, "\n");
-    char *text = html_to_text(json_str(json_get(post, "bodyHtml")));
-    sb_append_body(body, text);
-    free(text);
-}
-
-/* Title, page count and messages of one page of a thread or conversation. */
-static int fill_page(Tui *t, Screen *s, const Json *title, long long total, const char *path)
-{
-    Json *j = get(t, path);
-    const Json *items = j ? list_of(t, j, "items") : NULL;
-    if (items) {
-        s->title = str_oneline(json_str(title));
-        s->pages = api_pages(j, total, PAGE_SIZE);
-        for (size_t i = 0; i < json_len(items); i++)
-            add_post(s, json_at(items, i));
-    }
-    json_free(j);
-    return items != NULL;
-}
-
-static int load_thread(Tui *t, Screen *s)
-{
-    char path[160];
-    snprintf(path, sizeof path, "/api/v1/threads/%lld", s->id);
-    Json *info = get(t, path);
-    if (!info)
-        return 0;
-    const Json *thread = json_get(info, "thread");
-    /* Guests get no "total" for posts: count the opening post plus replies. */
-    long long total = json_int(json_get(thread, "replyCount")) + 1;
-    s->first_post = json_int(json_get(thread, "firstPostId"));
-    snprintf(path, sizeof path, "/api/v1/threads/%lld/posts?page=%lld&limit=%d", s->id, s->page, PAGE_SIZE);
-    int ok = fill_page(t, s, json_get(thread, "title"), total, path);
-    json_free(info);
-    return ok;
-}
-
-static int load_chat(Tui *t, Screen *s)
-{
-    char path[160];
-    snprintf(path, sizeof path, "/api/v1/conversations/%lld", s->id);
-    Json *info = get(t, path);
-    if (!info)
-        return 0;
-    snprintf(path, sizeof path, "/api/v1/conversations/%lld/messages?order=oldest&page=%lld&limit=%d", s->id,
-             s->page, PAGE_SIZE);
-    int ok = fill_page(t, s, json_get(info, "title"), json_int(json_get(info, "messageCount")), path);
-    json_free(info);
-    return ok;
-}
-
-static const struct {
-    int (*load)(Tui *, Screen *);
-    int private;
-} kinds[] = {
-    [SCR_FORUMS] = {load_forums, 0}, [SCR_THREADS] = {load_threads, 0}, [SCR_THREAD] = {load_thread, 0},
-    [SCR_SEARCH] = {load_search, 0}, [SCR_ALERTS] = {load_alerts, 1},   [SCR_CHATS] = {load_chats, 1},
-    [SCR_CHAT] = {load_chat, 1},
-};
-
-/* Drawing ----------------------------------------------------------------- */
-
-static void read_size(Tui *t)
-{
-    struct winsize w;
-    int ok = ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0 && w.ws_col && w.ws_row;
-    t->cols = ok ? w.ws_col : 80;
-    t->rows = ok ? w.ws_row : 24;
-}
-
-static size_t view_height(const Tui *t)
-{
-    int height = t->rows - 2 - t->help;
-    return height > 0 ? (size_t)height : 1;
-}
-
-static void put_row(sb_t *frame, int row, const char *text, int cols, int inverse)
-{
-    sb_appendf(frame, "\x1b[%d;1H\x1b[2K%s", row, inverse ? "\x1b[7m" : "");
-    tui_fit(frame, text, cols, inverse);
-    sb_append(frame, inverse ? "\x1b[0m" : "");
-}
-
-static void draw_title(const Tui *t, const Screen *s, sb_t *frame)
-{
-    static const char *const names[] = {[SCR_FORUMS] = "Foros", [SCR_SEARCH] = "Búsqueda: "};
-    sb_t suffix = {0}, line = {0}, bar = {0};
-    sb_append(&suffix, "");
-    if (is_text(s) || s->kind == SCR_THREADS)
-        sb_appendf(&suffix, " (página %lld de %lld)", s->page, s->pages);
-    sb_append(&line, "fcuba · ");
-    if (s->kind == SCR_FORUMS || s->kind == SCR_SEARCH)
-        sb_append(&line, names[s->kind]);
-    sb_append(&line, s->title ? s->title : s->name);
-    int room = t->cols - (int)utf8_width(suffix.data);
-    tui_fit(&bar, line.data, room > 0 ? room : 0, 0);
-    sb_append(&bar, suffix.data);
-    put_row(frame, 1, bar.data, t->cols, 1);
-    sb_free(&suffix);
-    sb_free(&line);
-    sb_free(&bar);
-}
-
-static void draw_list(const Tui *t, Screen *s, sb_t *frame)
-{
-    size_t height = view_height(t);
-    if (s->sel < s->top)
-        s->top = s->sel;
-    if (s->sel >= s->top + height)
-        s->top = s->sel - height + 1;
-    for (size_t i = 0; i < height; i++) {
-        size_t at = s->top + i;
-        int selected = at < s->count && at == s->sel;
-        put_row(frame, (int)i + 2, at < s->count ? s->items[at].label : "", t->cols, selected);
-    }
-}
-
-static size_t count_lines(const char *s)
-{
-    size_t n = 0;
-    for (; *s; s++)
-        n += *s == '\n';
-    return n;
-}
-
-/* Wraps the body post by post; starts[i] receives the line of the header of post i. */
-static void wrap_posts(Screen *s, int cols, sb_t *out, size_t *starts)
-{
-    char *body = s->body.data ? s->body.data : "";
-    size_t from = 0, lines = 0, seen = 0;
-    sb_append(out, "");
-    for (size_t i = 0; i < s->nposts; i++) {
-        size_t at = s->posts[i].offset;
-        if (at) {
-            body[at - 1] = '\0'; /* the second newline before a header */
-            tui_wrap(body + from, cols, out);
-            body[at - 1] = '\n';
-            lines += count_lines(out->data + seen);
-            seen = out->len;
-            from = at;
-        }
-        starts[i] = lines;
-    }
-    tui_wrap(body + from, cols, out);
-}
-
-/* Keeps the selected post on screen: else the first header in view, else the post being read. */
-static void follow_selection(Screen *s, const size_t *starts, size_t height)
-{
-    if (s->sel < s->nposts && starts[s->sel] >= s->top && starts[s->sel] < s->top + height)
-        return;
-    size_t i = 0;
-    while (i < s->nposts && starts[i] < s->top)
-        i++;
-    if (i < s->nposts && starts[i] < s->top + height)
-        s->sel = i;
-    else
-        s->sel = i ? i - 1 : 0;
-}
-
-static void draw_text(const Tui *t, Screen *s, sb_t *frame)
-{
-    size_t height = view_height(t);
-    sb_t wrapped = {0};
-    size_t *starts = xmalloc((s->nposts + 1) * sizeof *starts);
-    wrap_posts(s, t->cols, &wrapped, starts);
-    size_t total = count_lines(wrapped.data);
-    size_t last = total > height ? total - height : 0;
-    if (s->top > last)
-        s->top = last;
-    follow_selection(s, starts, height);
-    size_t marked = s->nposts ? starts[s->sel] : total;
-    char *line = wrapped.data;
-    for (size_t i = 0; i < s->top; i++)
-        line = strchr(line, '\n') + 1;
-    for (size_t i = 0; i < height; i++) {
-        char *end = strchr(line, '\n');
-        if (end)
-            *end = '\0';
-        put_row(frame, (int)i + 2, line, t->cols, s->top + i == marked);
-        line = end ? end + 1 : line + strlen(line);
-    }
-    free(starts);
-    sb_free(&wrapped);
-}
-
-/* Moves the selection to another post and scrolls to its header. */
-static void select_post(Tui *t, int delta)
-{
-    Screen *s = tui_current(t);
-    if (!is_text(s) || (delta < 0 ? !s->sel : s->sel + 1 >= s->nposts))
-        return;
-    s->sel = delta < 0 ? s->sel - 1 : s->sel + 1;
-    size_t *starts = xmalloc((s->nposts + 1) * sizeof *starts);
-    sb_t wrapped = {0};
-    wrap_posts(s, t->cols, &wrapped, starts);
-    s->top = starts[s->sel];
-    free(starts);
-    sb_free(&wrapped);
-}
-
-static void previous_post(Tui *t)
-{
-    select_post(t, -1);
-}
-
-static void next_post(Tui *t)
-{
-    select_post(t, 1);
-}
-
-static void draw_status(const Tui *t, sb_t *frame)
-{
-    sb_t line = {0};
-    if (t->prompt)
-        sb_appendf(&line, "%s%s", t->prompt, t->input.data ? t->input.data : "");
-    else
-        sb_append(&line, t->message.len ? t->message.data : "? ayuda");
-    if (t->help) {
-        /* On narrow terminals the help line is simply cut. */
-        put_row(frame, t->rows - 1, HELP, t->cols, 0);
-    }
-    put_row(frame, t->rows, line.data, t->cols, 0);
-    sb_free(&line);
-}
-
-void tui_render(Tui *t)
-{
-    Screen *s = tui_current(t);
-    sb_t frame = {0};
-    read_size(t);
-    draw_title(t, s, &frame);
-    if (is_text(s))
-        draw_text(t, s, &frame);
-    else
-        draw_list(t, s, &frame);
-    draw_status(t, &frame);
-    term_write(frame.data, frame.len);
-    sb_free(&frame);
 }
 
 /* Navigation -------------------------------------------------------------- */
@@ -619,58 +36,54 @@ void tui_render(Tui *t)
 int tui_reload(Tui *t)
 {
     Screen *s = tui_current(t);
-    if (kinds[s->kind].private && !t->has_key) {
+    s->loaded = tui_now();
+    if (tui_private(s->kind) && !t->has_key) {
         tui_message(t, NEED_KEY);
         return 0;
     }
     tui_message(t, "Cargando...");
     tui_render(t);
-    Screen fresh = *s;
-    fresh.items = NULL;
-    fresh.title = NULL;
-    fresh.count = 0;
-    fresh.posts = NULL;
-    fresh.nposts = 0;
-    fresh.body = (sb_t){0};
-    if (!kinds[s->kind].load(t, &fresh)) {
-        content_free(&fresh);
+    if (!tui_load(t, s))
         return 0;
-    }
-    content_free(s);
-    *s = fresh;
-    size_t rows = is_text(s) ? s->nposts : s->count;
-    if (s->sel >= rows)
-        s->sel = rows ? rows - 1 : 0;
-    if (!is_text(s) && !s->count)
+    if (!tui_is_text(s) && !s->count)
         tui_message(t, "(sin resultados)");
+    tui_mark_read(t);
     return 1;
 }
 
-static void push(Tui *t, Kind kind, long long id, const char *name)
+int tui_push(Tui *t, Kind kind, long long id, const char *name, long long page)
 {
-    if (t->depth == STACK_MAX)
-        return;
-    t->stack[t->depth++] = (Screen){.kind = kind, .id = id, .page = 1, .pages = 1, .name = xstrdup(name)};
-    tui_reload(t);
+    if (t->depth == STACK_MAX) {
+        tui_message(t, "Demasiadas pantallas abiertas; vuelve atrás");
+        return 0;
+    }
+    t->stack[t->depth++] = (Screen){.kind = kind, .id = id, .page = page, .pages = page, .name = xstrdup(name)};
+    return tui_reload(t);
 }
 
 void tui_pop(Tui *t)
 {
-    content_free(tui_current(t));
+    tui_content_free(tui_current(t));
     free(tui_current(t)->name);
     t->depth--;
 }
 
+/* Back to the previous screen, fetched again if something on it has been read since. */
 static void go_back(Tui *t)
 {
-    if (t->depth > 1)
-        tui_pop(t);
+    if (t->depth == 1)
+        return;
+    tui_pop(t);
+    if (tui_current(t)->stale) {
+        tui_current(t)->stale = 0;
+        tui_reload(t);
+    }
 }
 
 static void quit_or_back(Tui *t)
 {
     if (t->depth > 1)
-        tui_pop(t);
+        go_back(t);
     else
         t->quit = 1;
 }
@@ -678,17 +91,20 @@ static void quit_or_back(Tui *t)
 static void open_item(Tui *t)
 {
     Screen *s = tui_current(t);
-    if (is_text(s) || !s->count || s->items[s->sel].opens == SCR_NONE)
+    if (tui_is_text(s) || !s->count)
         return;
     const Item *item = &s->items[s->sel];
-    push(t, item->opens, item->id, item->name);
+    if (s->kind == SCR_ALERTS)
+        tui_open_alert(t, item);
+    else if (item->opens != SCR_NONE && tui_push(t, item->opens, item->id, item->name, item->page))
+        tui_select_post(t, item->post);
 }
 
 static void move(Tui *t, long long delta)
 {
     Screen *s = tui_current(t);
-    size_t *at = is_text(s) ? &s->top : &s->sel;
-    long long limit = is_text(s) ? INT_MAX : (long long)s->count - 1; /* drawing clamps text */
+    size_t *at = tui_is_text(s) ? &s->top : &s->sel;
+    long long limit = tui_is_text(s) ? INT_MAX : (long long)s->count - 1; /* drawing clamps text */
     long long to = (long long)*at + delta;
     if (to > limit)
         to = limit;
@@ -707,12 +123,47 @@ static void line_down(Tui *t)
 
 static void page_up(Tui *t)
 {
-    move(t, -(long long)view_height(t));
+    move(t, -(long long)tui_view_height(t));
 }
 
 static void page_down(Tui *t)
 {
-    move(t, (long long)view_height(t));
+    move(t, (long long)tui_view_height(t));
+}
+
+static void to_top(Tui *t)
+{
+    Screen *s = tui_current(t);
+    *(tui_is_text(s) ? &s->top : &s->sel) = 0;
+}
+
+static void to_bottom(Tui *t)
+{
+    Screen *s = tui_current(t);
+    if (tui_is_text(s))
+        s->top = (size_t)-1; /* drawing clamps to the end */
+    else
+        s->sel = s->count ? s->count - 1 : 0;
+}
+
+/* Moves the selection to another post and scrolls to its header. */
+static void step_post(Tui *t, int delta)
+{
+    Screen *s = tui_current(t);
+    if (!tui_is_text(s) || (delta < 0 ? !s->sel : s->sel + 1 >= s->nposts))
+        return;
+    s->sel = delta < 0 ? s->sel - 1 : s->sel + 1;
+    tui_scroll_to_selected(t);
+}
+
+static void previous_post(Tui *t)
+{
+    step_post(t, -1);
+}
+
+static void next_post(Tui *t)
+{
+    step_post(t, 1);
 }
 
 static void turn_page(Tui *t, int delta)
@@ -745,9 +196,9 @@ static void refresh(Tui *t)
     tui_reload(t);
 }
 
-static void toggle_help(Tui *t)
+static void show_help(Tui *t)
 {
-    t->help = !t->help;
+    t->help = 1;
 }
 
 void tui_ask(Tui *t, const char *label, void (*submit)(Tui *, const char *))
@@ -771,7 +222,7 @@ static void erase_input(Tui *t)
 static void search(Tui *t, const char *query)
 {
     if (*query)
-        push(t, SCR_SEARCH, 0, query);
+        tui_push(t, SCR_SEARCH, 0, query, 1);
 }
 
 static void start_search(Tui *t)
@@ -810,14 +261,19 @@ static const struct {
     {TUI_UP, line_up},    {'k', line_up},    {TUI_DOWN, line_down}, {'j', line_down},  {TUI_PGUP, page_up},
     {TUI_PGDN, page_down}, {' ', page_down}, {'\r', open_item},     {'\n', open_item}, {TUI_ESC, go_back},
     {'b', go_back},       {'q', quit_or_back}, {'r', refresh},      {'<', previous_page}, {'>', next_page},
-    {'?', toggle_help},   {'/', start_search},  {'n', next_post},    {'p', previous_post},
+    {'?', show_help},      {'/', start_search},  {'n', next_post},    {'p', previous_post},
     {'c', tui_compose},   {'R', tui_quote},      {'e', tui_edit},     {'d', tui_delete},
+    {'g', to_top},        {'G', to_bottom},  {'u', tui_open_unread},
 };
 
 static void handle_key(Tui *t, int key)
 {
     if (t->prompt) {
         prompt_key(t, key);
+        return;
+    }
+    if (t->help) {
+        t->help = 0; /* any key closes it */
         return;
     }
     for (size_t i = 0; i < sizeof bindings / sizeof bindings[0]; i++) {
@@ -852,7 +308,8 @@ static void event_loop(Tui *t)
         if (ready && !read_keys(t))
             break;
         int resized = term_resized();
-        if (!t->quit && (ready || resized))
+        int refreshed = !t->quit && tui_tick(t);
+        if (!t->quit && (ready || resized || refreshed))
             tui_render(t);
     }
 }
@@ -877,8 +334,9 @@ int tui_run(const Config *c)
         fputs("No se pudo configurar el terminal\n", stderr);
         return 1;
     }
-    Tui t = {.api = api_new(c), .has_key = c->api_key[0] != '\0'};
-    push(&t, SCR_FORUMS, 0, "");
+    const char *no_color = getenv("NO_COLOR");
+    Tui t = {.api = api_new(c), .has_key = c->api_key[0] != '\0', .colour = !no_color || !*no_color};
+    tui_push(&t, SCR_FORUMS, 0, "", 1);
     select_first_forum(tui_current(&t));
     tui_render(&t);
     event_loop(&t);

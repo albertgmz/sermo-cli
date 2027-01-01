@@ -14,6 +14,11 @@ int tui_run(const Config *c);
 
 /* Pure helpers, exposed for tests. */
 
+typedef enum { TARGET_NONE, TARGET_THREAD, TARGET_POST, TARGET_CHAT, TARGET_MESSAGE } TargetKind;
+
+/* What the address of an alert points to; *id is 0 for TARGET_NONE. */
+TargetKind tui_target(const char *url, long long *id);
+
 /* First key in buf (n > 0); *used receives the bytes it takes. */
 int tui_key(const char *buf, size_t n, size_t *used);
 /* Appends text wrapped to width columns, each output line ending in '\n'. Tabs become four spaces. */
