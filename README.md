@@ -33,7 +33,8 @@ handled in the browser.
 The token (`token=`) and the API key (`api_key=`) are stored in `$XDG_CONFIG_HOME/sermo/config` (or
 `~/.config/...`) with mode 0600. With both, the token is used. `logout` ends and deletes the device login and keeps
 the API key; with only a key, it deletes the key. `login --key` replaces a device login.
-`SERMO_BASE_URL` (or `base_url` in the config file) points the client at another server.
+`SERMO_BASE_URL` (or `base_url` in the config file) points the client at another server. Each credential is used only
+with the server that gave it (`token_server=`, `api_key_server=`), so on another one you sign in again.
 
 Security note: the password, the token and the key are sent only over `https://`, or over `http://` to a loopback
 host (`localhost`, `::1`, `127.0.0.0/8`) for local tests. They go to whatever `https://` host the base URL names, so

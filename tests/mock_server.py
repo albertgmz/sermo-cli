@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local stand-in for the fcuba.net API and for HTTP edge cases."""
 import json
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -253,14 +254,14 @@ REFUSALS = {
     "down": (503, {"code": "TURNSTILE_UNAVAILABLE", "message": "The check is unavailable."}),
 }
 # "web": the answers to the token polls of a code nobody approves by cookie; "approve" grants it.
-# "fail": the step that answers 500. "log": every request of the login (method, path, headers, body).
+# "fail": the step that answers 500. "hold": the step that waits for "release", after setting "held". "log": every request of the login (method, path, headers, body).
 AUTH = {}
 
 
 def reset_auth():
     AUTH.clear()
     AUTH.update(sessions={}, tokens=set(), claimed=None, approved=False, web=[], fail=None, log=[], issued=0,
-                interval=1)
+                interval=1, expires_in=1800, hold=None, held=threading.Event(), release=threading.Event())
 
 
 reset_auth()
@@ -305,7 +306,13 @@ class Handler(BaseHTTPRequestHandler):
         AUTH["log"].append((self.command, self.path, dict(self.headers), body))
         return body
 
+    def hold(self, step):
+        if AUTH["hold"] == step:
+            AUTH["held"].set()
+            AUTH["release"].wait(10)
+
     def step_failed(self, step):
+        self.hold(step)
         if AUTH["fail"] == step:
             self.send_data(500, {"message": "boom"})
         return AUTH["fail"] == step
@@ -369,7 +376,7 @@ class Handler(BaseHTTPRequestHandler):
             page = "http://%s/device" % self.headers["Host"]
             self.send_data(200, {"device_code": DEVICE_CODE, "user_code": USER_CODE, "verification_uri": page,
                                  "verification_uri_complete": page + "?user_code=" + USER_CODE,
-                                 "expires_in": 1800, "interval": AUTH["interval"]})
+                                 "expires_in": AUTH["expires_in"], "interval": AUTH["interval"]})
 
     def claim(self, query):
         self.log_auth(b"")
@@ -502,6 +509,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/auth/device":
             self.claim(query)
         else:
+            if path == "/api/v1/me":
+                self.hold("me")
             self.api(path, query)
 
     def edge_case(self, name):

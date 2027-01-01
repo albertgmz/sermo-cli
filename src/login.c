@@ -3,6 +3,7 @@
 #include "login.h"
 
 #include <ctype.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -269,21 +270,42 @@ static TokenState ask_token(const Config *c, const Json *grant, char *token, sb_
     return state;
 }
 
-static int wait_for_token(const Config *c, const Json *grant, char *token, sb_t *error)
+/* Ctrl+C, SIGTERM and SIGHUP wait until sigprocmask puts old back, so that no login is left half done. */
+static void hold_signals(sigset_t *old)
 {
-    long long wait = json_int(json_get(grant, "interval"));
-    long long life = json_int(json_get(grant, "expires_in"));
-    if (wait < 1)
-        wait = 5;
-    time_t deadline = time(NULL) + (time_t)(life > 0 ? life : 1800);
+    sigset_t held;
+    sigemptyset(&held);
+    sigaddset(&held, SIGINT);
+    sigaddset(&held, SIGTERM);
+    sigaddset(&held, SIGHUP);
+    sigprocmask(SIG_BLOCK, &held, old);
+}
+
+/* A number of the server kept within 1..most. */
+static long long within(long long value, long long missing, long long most)
+{
+    if (value < 1)
+        return missing;
+    return value < most ? value : most;
+}
+
+/* On 0 the signals are left held, with the previous mask in old. */
+static int wait_for_token(const Config *c, const Json *grant, char *token, sigset_t *old, sb_t *error)
+{
+    long long wait = within(json_int(json_get(grant, "interval")), 5, 60);
+    time_t deadline = time(NULL) + (time_t)within(json_int(json_get(grant, "expires_in")), 1800, 1800);
     while (time(NULL) < deadline) {
         sleep((unsigned)wait);
         sb_free(error); /* the previous "not yet" */
+        hold_signals(old);
         TokenState state = ask_token(c, grant, token, error);
-        if (state == TOKEN_OK || state == TOKEN_FAILED)
-            return state == TOKEN_OK ? 0 : -1;
+        if (state == TOKEN_OK)
+            return 0;
+        sigprocmask(SIG_SETMASK, old, NULL);
+        if (state == TOKEN_FAILED)
+            return -1;
         if (state == TOKEN_SLOW)
-            wait += 5;
+            wait = within(wait + 5, 5, 60);
     }
     sb_free(error);
     sb_append(error, CODE_EXPIRED);
@@ -338,7 +360,8 @@ static int finish(Config *c, const Config *next, char **user, sb_t *error)
     api_free(api);
     int rc = *user ? 0 : -1;
     if (rc == 0) {
-        rc = next->token[0] ? config_save_token(next->token) : config_save_key(next->api_key);
+        rc = next->token[0] ? config_save_token(next->token, next->base_url)
+                            : config_save_key(next->api_key, next->base_url);
         if (rc != 0)
             sb_append(error, "No se pudo guardar la sesión en la configuración");
     }
@@ -355,7 +378,7 @@ static int finish(Config *c, const Config *next, char **user, sb_t *error)
     return 0;
 }
 
-int login_password(Config *c, const char *who, const char *password, char **user, sb_t *error)
+static int password_login(Config *c, const char *who, const char *password, char **user, sb_t *error)
 {
     char *cookie = NULL;
     if (sign_in(c, who, password, &cookie, error) != 0)
@@ -371,6 +394,15 @@ int login_password(Config *c, const char *who, const char *password, char **user
     return rc == 0 ? finish(c, &next, user, error) : -1;
 }
 
+int login_password(Config *c, const char *who, const char *password, char **user, sb_t *error)
+{
+    sigset_t old;
+    hold_signals(&old);
+    int rc = password_login(c, who, password, user, error);
+    sigprocmask(SIG_SETMASK, &old, NULL);
+    return rc;
+}
+
 int login_web(Config *c, LoginShow *show, char **user, sb_t *error)
 {
     Json *grant = ask_code(c, error);
@@ -384,9 +416,14 @@ int login_web(Config *c, LoginShow *show, char **user, sb_t *error)
     for (size_t i = 0; i < sizeof shown / sizeof shown[0]; i++)
         free(shown[i]);
     Config next = *c;
-    int rc = wait_for_token(c, grant, next.token, error);
+    sigset_t old;
+    int rc = wait_for_token(c, grant, next.token, &old, error);
     json_free(grant);
-    return rc == 0 ? finish(c, &next, user, error) : -1;
+    if (rc != 0)
+        return -1;
+    rc = finish(c, &next, user, error);
+    sigprocmask(SIG_SETMASK, &old, NULL);
+    return rc;
 }
 
 int login_key(Config *c, const char *key, char **user, sb_t *error)

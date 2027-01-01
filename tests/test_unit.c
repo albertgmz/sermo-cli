@@ -443,6 +443,51 @@ static void write_text(const char *path, const char *text)
     }
 }
 
+#define SERVER CONFIG_DEFAULT_BASE_URL
+
+/* Run by test_config, without SERMO_BASE_URL. */
+static void test_config_token(void)
+{
+    char root[] = "/tmp/sermo-test-XXXXXX";
+    char dir[600], path[700];
+    Config c;
+    CHECK(mkdtemp(root) != NULL);
+    snprintf(dir, sizeof dir, "%s/sermo", root);
+    snprintf(path, sizeof path, "%s/config", dir);
+    setenv("XDG_CONFIG_HOME", root, 1);
+
+    CHECK(config_clear_token(SERVER) == 1);
+    CHECK(config_save_token("t1", SERVER) == 0);
+    CHECK(mode_of(path) == 0600);
+    CHECK(config_load(&c) == 0);
+    CHECK_STR(c.token, "t1");
+    CHECK_STR(config_credential(&c), "t1");
+    CHECK(config_clear_token(SERVER) == 0);
+    CHECK(access(path, F_OK) != 0);
+
+    /* The token is used before the key, and neither saving nor clearing it touches the key. */
+    CHECK(config_save_key("k1", SERVER) == 0);
+    CHECK(config_load(&c) == 0);
+    CHECK_STR(config_credential(&c), "k1");
+    CHECK(config_save_token("t2", SERVER) == 0);
+    CHECK(config_load(&c) == 0);
+    CHECK_STR(c.api_key, "k1");
+    CHECK_STR(config_credential(&c), "t2");
+    CHECK(config_clear_token(SERVER) == 0);
+    CHECK(config_load(&c) == 0);
+    CHECK_STR(c.api_key, "k1");
+    /* A new key replaces a device login. */
+    CHECK(config_save_token("t3", SERVER) == 0);
+    CHECK(config_save_key("k2", SERVER) == 0);
+    CHECK(config_load(&c) == 0);
+    CHECK_STR(c.token, "");
+    CHECK_STR(c.api_key, "k2");
+
+    unlink(path);
+    rmdir(dir);
+    rmdir(root);
+}
+
 static void test_config(void)
 {
     char root[] = "/tmp/sermo-test-XXXXXX";
@@ -461,83 +506,44 @@ static void test_config(void)
     CHECK_STR(config_path(), path);
     CHECK(config_load(&c) == 1);
     CHECK_STR(c.base_url, "https://fcuba.net");
-    CHECK(config_clear_key() == 1);
+    CHECK(config_clear_key(SERVER) == 1);
 
-    CHECK(config_save_key("k1") == 0);
+    CHECK(config_save_key("k1", SERVER) == 0);
     CHECK(mode_of(dir) == 0700);
     CHECK(mode_of(path) == 0600);
     CHECK(config_load(&c) == 0);
     CHECK_STR(c.api_key, "k1");
 
     write_text(path, "base_url=http://file.test\napi_key=old\n");
-    CHECK(config_save_key("k2") == 0);
+    CHECK(config_save_key("k2", "http://file.test/") == 0);
     CHECK(config_load(&c) == 0);
     CHECK_STR(c.api_key, "k2");
     CHECK_STR(c.base_url, "http://file.test");
     setenv("SERMO_BASE_URL", "http://env.test", 1);
     CHECK(config_load(&c) == 0);
     CHECK_STR(c.base_url, "http://env.test");
+    CHECK_STR(c.api_key, ""); /* of another server */
+    CHECK(config_clear_key("http://env.test") == 1);
     unsetenv("SERMO_BASE_URL");
 
-    CHECK(config_clear_key() == 0);
+    CHECK(config_clear_key("http://file.test") == 0);
     CHECK(config_load(&c) == 0);
     CHECK_STR(c.api_key, "");
     CHECK_STR(c.base_url, "http://file.test");
-    CHECK(config_clear_key() == 1);
+    CHECK(config_clear_key("http://file.test") == 1);
 
     unlink(path);
-    CHECK(config_save_key("only") == 0);
-    CHECK(config_clear_key() == 0);
+    CHECK(config_save_key("only", SERVER) == 0);
+    CHECK(config_clear_key(SERVER) == 0);
     CHECK(access(path, F_OK) != 0);
 
     rmdir(dir);
     rmdir(nested);
     rmdir(root);
+    test_config_token();
     if (saved)
         setenv("SERMO_BASE_URL", saved, 1);
     free(saved);
-}
-
-static void test_config_token(void)
-{
-    char root[] = "/tmp/sermo-test-XXXXXX";
-    char dir[600], path[700];
-    Config c;
-    CHECK(mkdtemp(root) != NULL);
-    snprintf(dir, sizeof dir, "%s/sermo", root);
-    snprintf(path, sizeof path, "%s/config", dir);
-    setenv("XDG_CONFIG_HOME", root, 1);
-
-    CHECK(config_clear_token() == 1);
-    CHECK(config_save_token("t1") == 0);
-    CHECK(mode_of(path) == 0600);
-    CHECK(config_load(&c) == 0);
-    CHECK_STR(c.token, "t1");
-    CHECK_STR(config_credential(&c), "t1");
-    CHECK(config_clear_token() == 0);
-    CHECK(access(path, F_OK) != 0);
-
-    /* The token is used before the key, and neither saving nor clearing it touches the key. */
-    CHECK(config_save_key("k1") == 0);
-    CHECK(config_load(&c) == 0);
-    CHECK_STR(config_credential(&c), "k1");
-    CHECK(config_save_token("t2") == 0);
-    CHECK(config_load(&c) == 0);
-    CHECK_STR(c.api_key, "k1");
-    CHECK_STR(config_credential(&c), "t2");
-    CHECK(config_clear_token() == 0);
-    CHECK(config_load(&c) == 0);
-    CHECK_STR(c.api_key, "k1");
-    /* A new key replaces a device login. */
-    CHECK(config_save_token("t3") == 0);
-    CHECK(config_save_key("k2") == 0);
-    CHECK(config_load(&c) == 0);
-    CHECK_STR(c.token, "");
-    CHECK_STR(c.api_key, "k2");
-
-    unlink(path);
-    rmdir(dir);
-    rmdir(root);
 }
 
 static void test_http_cookies(void)
@@ -1165,7 +1171,6 @@ int main(void)
     test_hidden_characters();
     test_connect_share();
     test_config();
-    test_config_token();
     CHECK(http_global_init() == 0);
     if (getenv("SERMO_BASE_URL")) {
         test_http_status();

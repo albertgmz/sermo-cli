@@ -215,7 +215,7 @@ static int cmd_logout(Ctx *x)
     int device = x->config.token[0] != '\0';
     if (device && login_end(&x->config) != 0)
         said = "Sesión cerrada aquí, pero no se pudo avisar al foro: puede seguir abierta allí";
-    if ((device ? config_clear_token() : config_clear_key()) < 0) {
+    if ((device ? config_clear_token(x->config.base_url) : config_clear_key(x->config.base_url)) < 0) {
         fputs("No se pudo borrar la sesión\n", stderr);
         return 1;
     }

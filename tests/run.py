@@ -30,6 +30,12 @@ SIGNED_IN = "Sesión iniciada como tester\n"
 WHEN = "2026-01-02 03:04"
 
 
+def owned(text, server):
+    """Config lines with the server of each credential written down."""
+    return "".join(line + "\n" + (f"{line.split('=')[0]}_server={server}\n" if line.startswith(("api_key=", "token="))
+                                  else "") for line in text.splitlines())
+
+
 FAKE_EDITOR = """#!/usr/bin/env python3
 import json, os, sys
 path = sys.argv[1]
@@ -84,12 +90,23 @@ class Cli(unittest.TestCase):
         return self.run_cli("login", stdin=f"{name}\n{password}\n")
 
     def saved(self):
+        """The config file, each credential checked to be of the server in use."""
+        values = self.raw_saved()
+        for name in [n for n in ("api_key", "token") if n in values]:
+            self.assertEqual(values.pop(name + "_server", None), self.env["SERMO_BASE_URL"], name)
+        return values
+
+    def raw_saved(self):
         if not os.path.exists(self.config):
             return {}
         with open(self.config, encoding="utf-8") as src:
             return dict(line.split("=", 1) for line in src.read().splitlines())
 
     def save(self, text):
+        """A config file whose credentials are of the server in use."""
+        self.write_config(owned(text, self.env["SERMO_BASE_URL"]))
+
+    def write_config(self, text):
         os.makedirs(os.path.dirname(self.config), exist_ok=True)
         with open(self.config, "w", encoding="utf-8") as out:
             out.write(text)
@@ -184,8 +201,8 @@ class Cli(unittest.TestCase):
         self.save("token=ended\n")
         self.expect(["logout"], ["Sesión cerrada"])
         self.assertEqual(self.saved(), {})
-        self.save("token=device-token-9\n")
         self.env["SERMO_BASE_URL"] = "http://127.0.0.1:1"
+        self.save("token=device-token-9\n")
         self.expect(["logout"], ["Sesión cerrada aquí, pero no se pudo avisar al foro: puede seguir abierta allí"])
         self.assertEqual(self.saved(), {})
 
@@ -236,9 +253,7 @@ class Cli(unittest.TestCase):
             self.assertIn("sermo login", err)
 
     def test_revoked_key(self):
-        os.makedirs(os.path.dirname(self.config))
-        with open(self.config, "w", encoding="utf-8") as out:
-            out.write("api_key=revoked\n")
+        self.save("api_key=revoked\n")
         self.assertEqual(self.run_cli("whoami"), (1, "", EXPIRED))
         self.assertEqual(self.run_cli("forums"), (1, "", EXPIRED))
 
@@ -263,11 +278,11 @@ class Cli(unittest.TestCase):
                                        " --- 99 #5 admin 2027-01-01 10:00", " --- #5 admin 2027-01-01 10:00"])
 
     def test_key_is_never_sent_in_cleartext_to_a_remote_host(self):
-        self.login()
         # 0.0.0.0 reaches this machine but is not a loopback address, so a leak would show up here.
         with socket.create_server(("0.0.0.0", 0)) as listener:
             for host in ("0.0.0.0", "192.0.2.1"):
                 self.env["SERMO_BASE_URL"] = f"http://{host}:{listener.getsockname()[1]}"
+                self.save("api_key=good-key\n")
                 code, out, err = self.run_cli("whoami")
                 self.assertEqual((code, out), (1, ""), host)
                 self.assertIn("No se envía la clave por http:// sin cifrar; usa https://", err)
@@ -451,7 +466,7 @@ class Terminal(unittest.TestCase):
         if key or token:
             os.mkdir(os.path.join(tmp.name, "sermo"))
             with open(self.config, "w", encoding="utf-8") as out:
-                out.write(f"api_key={key}\n" if key else f"token={token}\n")
+                out.write(owned(f"api_key={key}" if key else f"token={token}", Cli.base))
         env = dict(os.environ, XDG_CONFIG_HOME=tmp.name, SERMO_BASE_URL=Cli.base, LC_ALL="C")
         self.tmp = tmp.name
         self.reply = os.path.join(tmp.name, "reply")
@@ -762,7 +777,7 @@ class SignIn(Terminal):
         self.assertNotIn(PASSWORD.strip().encode(), self.output)
         with open(self.config, encoding="utf-8") as src:
             text = src.read()
-        self.assertEqual(text, "token=device-token-1\n")
+        self.assertEqual(text, owned("token=device-token-1", Cli.base))
 
     def type_password(self, password=PASSWORD):
         mark = self.press(b"i", "Usuario o correo: ")
@@ -861,6 +876,155 @@ class SignIn(Terminal):
 
 ON_RECENT = UP * 4 + b"\r"  # from the first forum up to [Recientes]
 ON_ALERTS = UP * 3 + b"\r"
+
+
+class Credentials(unittest.TestCase):
+    """A credential goes only to its server, and a signal does not leave a login half done."""
+
+    setUp, run_cli, login, sign_in, expect = Cli.setUp, Cli.run_cli, Cli.login, Cli.sign_in, Cli.expect
+    saved, raw_saved, write_config = Cli.saved, Cli.raw_saved, Cli.write_config
+    base = property(lambda self: Cli.base)
+
+    def other_server(self):
+        """A second forum; returns its address and what it is sent."""
+        seen = []
+
+        class Other(mock_server.Handler):
+            def parse_request(self):
+                ok = super().parse_request()
+                if ok:
+                    seen.append((self.path, self.headers["Authorization"], self.headers["Cookie"]))
+                return ok
+
+        server = mock_server.ThreadingHTTPServer(("127.0.0.1", 0), Other)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}", seen
+
+    def check_stays_home(self, login, name, value):
+        other, seen = self.other_server()
+        login()
+        self.env["SERMO_BASE_URL"] = other + "/"
+        code, _, err = self.run_cli("whoami")
+        self.assertEqual(code, 1)
+        self.assertIn("sermo login", err)
+        self.assertEqual(self.run_cli("forums")[0], 0)
+        self.expect(["logout"], ["Sesión cerrada"])
+        self.assertTrue(seen)
+        self.assertEqual({(auth, cookie) for _, auth, cookie in seen}, {(None, None)})
+        self.assertEqual(self.raw_saved(), {name: value, name + "_server": self.base})
+        self.env["SERMO_BASE_URL"] = self.base + "/"  # a trailing slash is the same server
+        self.expect(["whoami"], ["tester"])
+
+    def test_token_stays_with_its_server(self):
+        self.check_stays_home(self.sign_in, "token", "device-token-1")
+        self.assertEqual(mock_server.AUTH["tokens"], {"device-token-1"})
+
+    def test_api_key_stays_with_its_server(self):
+        self.check_stays_home(self.login, "api_key", "good-key")
+
+    def test_login_on_another_server_sends_the_old_token_nowhere(self):
+        other, seen = self.other_server()
+        self.sign_in()
+        self.env["SERMO_BASE_URL"] = other
+        del mock_server.AUTH["log"][:]
+        self.assertEqual(self.sign_in(), (0, SIGNED_IN, ""))
+        self.assertNotIn("Bearer device-token-1", [auth for _, auth, _ in seen])
+        self.assertNotIn("/api/v1/me/device-login/sign-out", [path for path, _, _ in seen])
+        self.assertEqual(self.saved(), {"token": "device-token-2"})
+
+    def test_key_login_on_another_server_keeps_the_token(self):
+        other, _ = self.other_server()
+        self.sign_in()
+        self.env["SERMO_BASE_URL"] = other
+        self.login()
+        self.assertEqual(self.raw_saved(), {"token": "device-token-1", "token_server": self.base,
+                                            "api_key": "good-key", "api_key_server": other})
+        self.expect(["logout"], ["Sesión cerrada"])
+        self.assertEqual(self.raw_saved(), {"token": "device-token-1", "token_server": self.base})
+
+    def test_old_file_belongs_to_its_base_url(self):
+        other, seen = self.other_server()
+        for line in ("api_key=good-key", "token=device-token-7"):
+            mock_server.AUTH["tokens"].add("device-token-7")
+            self.write_config(f"{line}\nbase_url={self.base}/\n")
+            del self.env["SERMO_BASE_URL"]
+            self.expect(["whoami"], ["tester"])
+            self.env["SERMO_BASE_URL"] = other
+            self.assertEqual(self.run_cli("whoami")[0], 1, line)
+            self.env["SERMO_BASE_URL"] = self.base
+        self.assertEqual({auth for _, auth, _ in seen}, set())
+
+    def test_old_file_owner_is_written_down_when_the_other_credential_is_saved(self):
+        other, _ = self.other_server()
+        self.write_config(f"token=device-token-7\nbase_url={other}\n")
+        self.login()
+        self.assertEqual(self.raw_saved(), {"token": "device-token-7", "token_server": other, "base_url": other,
+                                            "api_key": "good-key", "api_key_server": self.base})
+
+    def test_old_file_without_base_url_is_not_sent_elsewhere(self):
+        # It belongs to the real forum, so only the silence towards the mock is checked.
+        other, seen = self.other_server()
+        self.env["SERMO_BASE_URL"] = other
+        for line in ("api_key=good-key", "token=device-token-7"):
+            self.write_config(line + "\n")
+            self.assertEqual(self.run_cli("whoami")[0], 1, line)
+            self.run_cli("forums")
+            self.run_cli("logout")
+            self.assertEqual({auth for _, auth, _ in seen}, {None}, line)
+            self.assertEqual(self.raw_saved(), dict([line.split("=")]), line)
+
+    def start_login(self, *args, stdin=""):
+        proc = subprocess.Popen([os.path.join(BUILD, "sermo"), "login", *args], env=self.env, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(proc.communicate)
+        self.addCleanup(proc.kill)
+        proc.stdin.write(stdin.encode())
+        proc.stdin.close()
+        proc.stdin = None
+        return proc
+
+    def interrupt_at(self, step, number, *args):
+        mock_server.reset_auth()
+        mock_server.AUTH.update(hold=step, web=["approve"] if args else [])
+        if os.path.exists(self.config):
+            os.remove(self.config)
+        proc = self.start_login(*args, stdin="" if args else f"tester\n{PASSWORD}\n")
+        self.assertTrue(mock_server.AUTH["held"].wait(10), step)
+        proc.send_signal(number)
+        mock_server.AUTH["release"].set()
+        proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, -number, step)
+        self.assertEqual(mock_server.AUTH["sessions"], {}, step)
+        self.assertEqual(mock_server.AUTH["tokens"], set(self.saved().values()), step)
+
+    def test_signal_during_a_password_login_waits_for_its_end(self):
+        for step, number in (("approve", signal.SIGINT), ("me", signal.SIGINT), ("approve", signal.SIGTERM),
+                             ("me", signal.SIGHUP)):
+            self.interrupt_at(step, number)
+
+    def test_signal_once_a_web_token_is_asked_for_waits_for_its_end(self):
+        for step in ("token", "me"):
+            self.interrupt_at(step, signal.SIGINT, "--web")
+
+    def test_huge_interval_does_not_poll_in_a_loop(self):
+        mock_server.AUTH["interval"] = 2 ** 32
+        proc = self.start_login("--web")
+        with self.assertRaises(subprocess.TimeoutExpired):
+            proc.wait(1.5)
+        proc.send_signal(signal.SIGINT)
+        self.assertEqual(proc.wait(10), -signal.SIGINT)
+        self.assertEqual([path for _, path, _, _ in mock_server.AUTH["log"]], ["/api/auth/device/code"])
+
+    def test_huge_expires_in_still_waits_between_polls(self):
+        mock_server.AUTH.update(expires_in=2 ** 63 - 1024, web=["authorization_pending", "approve"])
+        began = time.monotonic()
+        code, _, err = self.run_cli("login", "--web")
+        self.assertEqual((code, err), (0, ""))
+        self.assertGreaterEqual(time.monotonic() - began, 2)
+        self.assertEqual(len([1 for _, path, _, _ in mock_server.AUTH["log"] if path.endswith("token")]), 2)
 
 
 class Everyday(Terminal):
