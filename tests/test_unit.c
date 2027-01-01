@@ -1,0 +1,310 @@
+/* Unit tests. The HTTP cases need FCUBA_BASE_URL pointing at tests/mock_server.py. */
+#include <locale.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "api.h"
+#include "config.h"
+#include "html.h"
+#include "http.h"
+#include "json.h"
+#include "util.h"
+
+static int failures;
+
+#define CHECK(cond) check((cond), #cond, __LINE__)
+#define CHECK_STR(got, want) check_str((got), (want), __LINE__)
+
+static void check(int ok, const char *what, int line)
+{
+    if (!ok) {
+        fprintf(stderr, "FAIL line %d: %s\n", line, what);
+        failures++;
+    }
+}
+
+static void check_str(const char *got, const char *want, int line)
+{
+    if (!got || strcmp(got, want) != 0) {
+        fprintf(stderr, "FAIL line %d: got \"%s\", want \"%s\"\n", line, got ? got : "(null)", want);
+        failures++;
+    }
+}
+
+static Json *parse(const char *s)
+{
+    return json_parse(s, strlen(s));
+}
+
+static void test_json_values(void)
+{
+    Json *j = parse(" {\"a\":[1,-20,2.5e1,true,false,null,{\"b\":\"x\"}],\"n\":9007199254740991} ");
+    const Json *a = json_get(j, "a");
+    CHECK(json_type(j) == JSON_OBJECT && json_len(j) == 2);
+    CHECK_STR(json_key(j, 1), "n");
+    CHECK(json_type(a) == JSON_ARRAY && json_len(a) == 7);
+    CHECK(json_int(json_at(a, 1)) == -20);
+    CHECK(json_int(json_at(a, 2)) == 25);
+    CHECK(json_bool(json_at(a, 3)) && !json_bool(json_at(a, 4)));
+    CHECK(json_type(json_at(a, 5)) == JSON_NULL);
+    CHECK_STR(json_str(json_get(json_at(a, 6), "b")), "x");
+    CHECK(json_int(json_get(j, "n")) == 9007199254740991LL);
+    CHECK(json_get(j, "missing") == NULL && json_str(NULL) == NULL && json_at(a, 7) == NULL);
+    json_free(j);
+}
+
+static void test_json_strings(void)
+{
+    Json *j = parse("\"q\\\" \\\\ \\/ \\b\\f\\n\\r\\t \\u00e9 \\u20ac \\ud83d\\ude00 ñ\"");
+    CHECK_STR(json_str(j), "q\" \\ / \b\f\n\r\t é € 😀 ñ");
+    json_free(j);
+    j = parse("\"a\\u0000b\\ud800c\"");
+    CHECK_STR(json_str(j), "a\xef\xbf\xbd" "b\xef\xbf\xbd" "c");
+    json_free(j);
+}
+
+static void test_json_invalid(void)
+{
+    static const char *const bad[] = {"", "{", "[1,]", "{\"a\":}", "{a:1}", "\"open", "\"\\x\"",
+                                      "\"\\u12g4\"", "01", "1.", "-", "tru", "[] []", "{\"a\" 1}",
+                                      "\"tab\there\""};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        Json *j = parse(bad[i]);
+        check(j == NULL, bad[i], __LINE__);
+        json_free(j);
+    }
+    char deep[4001];
+    memset(deep, '[', 4000);
+    deep[4000] = '\0';
+    CHECK(parse(deep) == NULL);
+}
+
+static void test_html(void)
+{
+    static const struct {
+        const char *in, *out;
+    } cases[] = {
+        {"a &amp; b &lt;c&gt; &quot;d&quot; &#39;e&apos;&nbsp;f", "a & b <c> \"d\" 'e' f"},
+        {"&#241;&#x20AC;&#x1F600; &bogus; & x", "ñ€😀 &bogus; & x"},
+        {"<p>uno</p>\n<p>dos<br>tres</p>", "uno\ndos\ntres"},
+        {"<h1>T</h1><div>d</div>", "T\nd"},
+        {"<ul>\n <li>a</li>\n <li><p>b</p></li>\n</ul>", "- a\n- b"},
+        {"<blockquote><p>q1</p><p>q2</p></blockquote><p>r</p>", "> q1\n> q2\nr"},
+        {"<blockquote><blockquote>x</blockquote></blockquote>", "> > x"},
+        {"<p>x</p><pre><code>\nif (a)  b;\n\n  c &lt; d\n</code></pre><p>y</p>",
+         "x\n    if (a)  b;\n\n      c < d\ny"},
+        {"run <code>make</code> now", "run make now"},
+        {"<p>see:</p><code>a  1\nb  2</code>", "see:\n    a  1\n    b  2"},
+        {"<strong>b</strong> <em>i</em> <span class=\"x>y\">s</span><custom>c</custom>", "b i sc"},
+        {"<a href=\"https://x.test/a?b=1&amp;c=2\">link</a>", "link (https://x.test/a?b=1&c=2)"},
+        {"<a href=\"https://x.test/\">https://x.test/</a>", "https://x.test/"},
+        {"<a href=\"/hilos/1\">hilo</a> <a href=\"mailto:a@b\">m</a>", "hilo (/hilos/1) m"},
+        {"<img src=\"a.png\"> <IMG alt=\"gato &amp; perro\" src=b>", "[imagen] [imagen: gato & perro]"},
+        {"a<script>var x = '<p>';</script><STYLE>p{}</style>b<!-- <p>no</p> -->c", "abc"},
+        {"  a \t\n  b  ", "a b"},
+        {"a<br><br><br><br><br><br>b", "a\n\n\nb"},
+        {"<p>1 < 2</p>", "1 < 2"},
+        {"esc&#27;[31m&#13;x\x1b" "y\xc2\x9b" "z", "esc[31mxyz"},
+        {"<p></p>", ""},
+        {"<a href=\"https://open", ""},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char *text = html_to_text(cases[i].in);
+        check_str(text, cases[i].out, 1000 + (int)i);
+        free(text);
+    }
+}
+
+static void test_util(void)
+{
+    char *enc = urlencode("a b&c=ñ~-._/");
+    CHECK_STR(enc, "a%20b%26c%3D%C3%B1~-._%2F");
+    free(enc);
+
+    char buf[] = "  \t key \r\n";
+    CHECK_STR(trim(buf), "key");
+
+    char *line = str_oneline("a\tb\nc\x1b[d\xc2\x9b" "e");
+    CHECK_STR(line, "a b c [d e");
+    free(line);
+
+    char date[17];
+    format_date("2026-12-31T00:57:26.226Z", date);
+    CHECK_STR(date, "2026-12-31 00:57");
+    format_date(NULL, date);
+    CHECK_STR(date, "");
+
+    CHECK(utf8_width("añ") == 2);
+    CHECK(utf8_width("漢字") == 4);
+
+    sb_t sb = {0};
+    sb_append(&sb, "ab");
+    sb_appendn(&sb, "cdef", 2);
+    sb_appendf(&sb, "-%d-%s", 7, "z");
+    CHECK_STR(sb.data, "abcd-7-z");
+    sb_free(&sb);
+}
+
+static int mode_of(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 ? (int)(st.st_mode & 0777) : -1;
+}
+
+static void write_text(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL);
+    if (f) {
+        fputs(text, f);
+        fclose(f);
+    }
+}
+
+static void test_config(void)
+{
+    char root[] = "/tmp/fcuba-test-XXXXXX";
+    char dir[600], path[700], nested[512];
+    Config c;
+    char *env = getenv("FCUBA_BASE_URL");
+    char *saved = env ? xstrdup(env) : NULL;
+
+    CHECK(mkdtemp(root) != NULL);
+    snprintf(nested, sizeof nested, "%s/xdg", root);
+    snprintf(dir, sizeof dir, "%s/fcuba_minimal", nested);
+    snprintf(path, sizeof path, "%s/config", dir);
+    setenv("XDG_CONFIG_HOME", nested, 1);
+    unsetenv("FCUBA_BASE_URL");
+
+    CHECK_STR(config_path(), path);
+    CHECK(config_load(&c) == 1);
+    CHECK_STR(c.base_url, "https://fcuba.net");
+    CHECK(config_clear_key() == 1);
+
+    CHECK(config_save_key("k1") == 0);
+    CHECK(mode_of(dir) == 0700);
+    CHECK(mode_of(path) == 0600);
+    CHECK(config_load(&c) == 0);
+    CHECK_STR(c.api_key, "k1");
+
+    write_text(path, "base_url=http://file.test\napi_key=old\n");
+    CHECK(config_save_key("k2") == 0);
+    CHECK(config_load(&c) == 0);
+    CHECK_STR(c.api_key, "k2");
+    CHECK_STR(c.base_url, "http://file.test");
+    setenv("FCUBA_BASE_URL", "http://env.test", 1);
+    CHECK(config_load(&c) == 0);
+    CHECK_STR(c.base_url, "http://env.test");
+    unsetenv("FCUBA_BASE_URL");
+
+    CHECK(config_clear_key() == 0);
+    CHECK(config_load(&c) == 0);
+    CHECK_STR(c.api_key, "");
+    CHECK_STR(c.base_url, "http://file.test");
+    CHECK(config_clear_key() == 1);
+
+    unlink(path);
+    CHECK(config_save_key("only") == 0);
+    CHECK(config_clear_key() == 0);
+    CHECK(access(path, F_OK) != 0);
+
+    rmdir(dir);
+    rmdir(nested);
+    rmdir(root);
+    if (saved)
+        setenv("FCUBA_BASE_URL", saved, 1);
+    free(saved);
+}
+
+static int get(const char *path, const char *bearer, HttpResponse *out)
+{
+    HttpRequest req = {.method = "GET", .path_or_url = path, .auth_bearer = bearer, .timeout_ms = 2000};
+    return http_request(&req, out);
+}
+
+static void test_http_status(void)
+{
+    static const struct {
+        const char *path;
+        long status;
+        const char *body;
+    } cases[] = {
+        {"/test/json", 200, "{\"ok\":true}"},
+        {"/test/chunked", 200, "hello chunked world"},
+        {"/test/eof", 200, "until close"},
+        {"/test/401", 401, "{\"error\":{\"message\":\"no\"}}"},
+        {"/test/404", 404, "{\"error\":{\"message\":\"nada\"}}"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        HttpResponse r = {0};
+        check(get(cases[i].path, NULL, &r) == 0, cases[i].path, __LINE__);
+        CHECK(r.status == cases[i].status);
+        CHECK_STR(r.data, cases[i].body);
+        http_response_free(&r);
+    }
+}
+
+static void test_http_bodies(void)
+{
+    HttpResponse r = {0};
+    CHECK(get("/test/big", NULL, &r) == 0);
+    CHECK(r.len == 200000 && r.data && strspn(r.data, "x") == 200000);
+    http_response_free(&r);
+
+    HttpRequest post = {.method = "POST", .path_or_url = "/test/echo", .body = "{\"ñ\":1}",
+                        .content_type = "application/json", .auth_bearer = "tok"};
+    CHECK(http_request(&post, &r) == 0);
+    CHECK_STR(r.data, "POST|application/json|Bearer tok|fcuba_minimal/0.1|application/json|{\"ñ\":1}");
+    http_response_free(&r);
+}
+
+static void test_http_errors(void)
+{
+    static const char *const broken[] = {"/test/short", "/test/badchunk", "/test/slow", "/test/huge",
+                                         "ftp://x/y", "http://127.0.0.1:1/"};
+    for (size_t i = 0; i < sizeof broken / sizeof broken[0]; i++) {
+        HttpResponse r = {0};
+        check(get(broken[i], NULL, &r) < 0, broken[i], __LINE__);
+        CHECK(http_last_error()[0] != '\0' && r.data == NULL);
+    }
+    HttpResponse r = {0};
+    CHECK(get("/test/json", "bad\r\nX-Injected: 1", &r) < 0);
+}
+
+static void test_api(void)
+{
+    Config c = {.api_key = "good-key"};
+    snprintf(c.base_url, sizeof c.base_url, "%s/", getenv("FCUBA_BASE_URL"));
+    Api *api = api_new(&c);
+    char *body = NULL;
+    CHECK(api_call(api, "GET", "/api/v1/me", NULL, &body) == 200);
+    CHECK(body && strstr(body, "tester") != NULL);
+    free(body);
+    api_free(api);
+}
+
+int main(void)
+{
+    setlocale(LC_CTYPE, "C.UTF-8");
+    test_json_values();
+    test_json_strings();
+    test_json_invalid();
+    test_html();
+    test_util();
+    test_config();
+    CHECK(http_global_init() == 0);
+    if (getenv("FCUBA_BASE_URL")) {
+        test_http_status();
+        test_http_bodies();
+        test_http_errors();
+        test_api();
+    } else {
+        check(0, "FCUBA_BASE_URL not set; run through make test", __LINE__);
+    }
+    http_global_free();
+    printf("unit tests: %d failure(s)\n", failures);
+    return failures != 0;
+}

@@ -1,0 +1,33 @@
+#ifndef UTIL_H
+#define UTIL_H
+
+#include <stddef.h>
+
+/* Growable, always NUL-terminated string buffer. Start from a zeroed struct. */
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+} sb_t;
+
+void sb_append(sb_t *sb, const char *text);
+void sb_appendn(sb_t *sb, const char *text, size_t n);
+void sb_appendf(sb_t *sb, const char *fmt, ...);
+void sb_free(sb_t *sb);
+
+void *xmalloc(size_t n);
+void *xrealloc(void *p, size_t n);
+char *xstrdup(const char *s);
+
+/* Trims ASCII whitespace in place and returns the new start. */
+char *trim(char *s);
+/* Percent-encodes everything but RFC 3986 unreserved characters. */
+char *urlencode(const char *s);
+/* Copy of s on one line: control characters become spaces (NULL gives ""). */
+char *str_oneline(const char *s);
+/* Terminal columns used by a UTF-8 string; needs setlocale(LC_CTYPE, ...). */
+size_t utf8_width(const char *s);
+/* "2026-01-02T03:04:05.000Z" -> "2026-01-02 03:04" (UTC); "" if not ISO. */
+void format_date(const char *iso, char out[17]);
+
+#endif

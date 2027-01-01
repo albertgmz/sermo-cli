@@ -1,0 +1,30 @@
+#ifndef HTTP_H
+#define HTTP_H
+
+#include <stddef.h>
+
+#define HTTP_MAX_RESPONSE (8u * 1024u * 1024u)
+
+typedef struct {
+    const char *method;
+    const char *path_or_url;
+    const char *body;
+    const char *content_type;
+    const char *auth_bearer;
+    int timeout_ms; /* 0 means 20 s */
+} HttpRequest;
+
+typedef struct {
+    char *data; /* NUL-terminated body */
+    size_t len;
+    long status;
+} HttpResponse;
+
+int http_global_init(void);
+void http_global_free(void);
+/* 0 = response received (any status), <0 = transport error. */
+int http_request(const HttpRequest *req, HttpResponse *out);
+void http_response_free(HttpResponse *r);
+const char *http_last_error(void);
+
+#endif
