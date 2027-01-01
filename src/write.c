@@ -416,7 +416,8 @@ static void append_balanced(sb_t *out, const char *source)
             add_break(&breaks, &total, tags[i].at);
     add_dangling_literals(source, len, hidden, &breaks, &total);
     free(hidden);
-    qsort(breaks, total, sizeof *breaks, by_position);
+    if (total)
+        qsort(breaks, total, sizeof *breaks, by_position);
     for (size_t i = 0; i < total; i++) {
         sb_appendn(out, source + done, breaks[i] + 1 - done);
         sb_append(out, " ");

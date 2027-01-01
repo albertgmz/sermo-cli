@@ -134,7 +134,7 @@ La interfaz imita a las BBS de los 80 y 90: marcos dobles, 16 colores y barra de
 
 - `[Recientes]` muestra los hilos con actividad más reciente de todos los foros, en páginas de 20 que se recorren
   con `<` y `>` (`GET /api/v1/feed?scope=latest`; las publicaciones de muro no se listan, así que una página puede
-  traer menos de 20); funciona sin cuenta.
+  traer menos de 20); funciona sin cuenta. También salen los foros que hayas ocultado en la web.
 - Enter en un resultado de búsqueda abre la página del mensaje encontrado y lo deja seleccionado.
 - Enter en una alerta abre su hilo, mensaje o conversación y la marca como leída. Las que apuntan a otra cosa
   (créditos, perfiles, recursos...) solo dan un aviso.

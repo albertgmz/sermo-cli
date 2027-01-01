@@ -514,14 +514,14 @@ static void add_hints(const Tui *t, const Screen *s, sb_t *line)
         [SCR_THREADS] = " [c]Nuevo [u]No leído",
         [SCR_RECENT] = " [u]No leído",
         [SCR_CHATS] = " [c]Nuevo",
-        [SCR_THREAD] = " [c]Responder [R]Citar [e]Editar [d]Borrar",
-        [SCR_CHAT] = " [c]Responder [R]Citar [e]Editar [d]Borrar",
+        [SCR_THREAD] = " [c]Resp [R]Citar [e]Edit [d]Borrar",
+        [SCR_CHAT] = " [c]Resp [R]Citar [e]Edit [d]Borrar",
     };
     sb_appendf(line, "[?]Ayuda %s%s", t->has_key ? "" : "[i]Entrar ", keys[s->kind]);
     if (s->pages > 1)
         sb_append(line, " [<>]Pág");
     if (tui_is_text(s) && s->sel < s->nposts && s->posts[s->sel].nfiles)
-        sb_append(line, " [o]Ver"); /* short: with the writing keys it just fits 80 columns */
+        sb_append(line, " [o]Ver"); /* with pages and the writing keys it just fits 80 columns */
     if (t->has_key && s->kind < sizeof writing / sizeof writing[0] && writing[s->kind])
         sb_append(line, writing[s->kind]);
 }
@@ -559,15 +559,37 @@ static void draw_keys(const Tui *t, const Screen *s, Canvas *c)
     sb_free(&bar);
 }
 
+/* Says how many messages have come; short if what goes beside it needs the room. */
+static void draw_news(const Screen *s, Canvas *c, int beside)
+{
+    sb_t line = {0};
+    long long n = s->total - s->seen;
+    sb_appendf(&line, n == 1 ? "[%lld mensaje nuevo ↓]" : "[%lld mensajes nuevos ↓]", n);
+    if ((int)utf8_width(line.data) + beside > c->left) {
+        sb_free(&line);
+        sb_appendf(&line, "[%lld ↓]", n);
+    }
+    canvas_print(c, ST_PROMPT, line.data);
+    sb_free(&line);
+}
+
+static void draw_message(const Tui *t, const Layout *l, const Screen *s, Canvas *c)
+{
+    int width = (int)utf8_width(t->message.data);
+    if (s->total > s->seen) {
+        draw_news(s, c, width + 3);
+        canvas_print(c, ST_PROMPT, " ");
+    }
+    canvas_print(c, ST_PROMPT, l->framed && c->left - width >= 2 ? "» " : "");
+    canvas_print(c, ST_TITLE, t->message.data);
+}
+
 /* Without a frame the last row also has the keys. */
 static void draw_idle(const Tui *t, const Layout *l, const Screen *s, Canvas *c)
 {
     sb_t all = {0}, line = {0};
     if (s->total > s->seen) {
-        long long n = s->total - s->seen;
-        sb_appendf(&line, n == 1 ? "[%lld mensaje nuevo ↓]" : "[%lld mensajes nuevos ↓]", n);
-        canvas_print(c, ST_PROMPT, line.data);
-        sb_free(&line);
+        draw_news(s, c, 0);
         return;
     }
     if (l->framed) {
@@ -608,9 +630,7 @@ static void draw_prompt(const Tui *t, const Layout *l, const Screen *s, Canvas *
         draw_typed(t, c);
         canvas_print(c, ST_BRIGHT, CURSOR);
     } else if (t->message.len) {
-        int room = c->left - (int)utf8_width(t->message.data);
-        canvas_print(c, ST_PROMPT, l->framed && room >= 2 ? "» " : "");
-        canvas_print(c, ST_TITLE, t->message.data);
+        draw_message(t, l, s, c);
     } else if (t->help) {
         canvas_print(c, ST_PROMPT,
                      tui_help_hidden(t) ? "↑↓ más, otra tecla vuelve " : "Pulsa cualquier tecla para volver ");

@@ -77,6 +77,7 @@ struct Tui {
     int rows, cols;
     long long refresh_ms; /* between polls of an open conversation */
     sb_t message, input;
+    int poll_failed;    /* the message is the error of the last poll */
     const char *prompt; /* label while a line is being typed, else NULL */
     void (*submit)(Tui *, const char *);
     long long recipient; /* of the conversation being started */

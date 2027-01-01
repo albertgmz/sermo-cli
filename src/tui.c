@@ -330,6 +330,7 @@ static void handle_key(Tui *t, int key)
     }
     if (i < count) {
         sb_free(&t->message);
+        t->poll_failed = 0;
         bindings[i].run(t);
     }
 }

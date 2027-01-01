@@ -266,6 +266,8 @@ static void refresh_chat(Tui *t)
     long long selected = s->sel < s->nposts ? s->posts[s->sel].id : 0;
     int was_newest = s->sel + 1 >= s->nposts;
     int at_bottom = s->bottom;
+    if (t->poll_failed)
+        sb_free(&t->message);
     sb_t message = t->message;
     t->message = (sb_t){0};
     int ok = reload_following(t, s, at_bottom);
@@ -281,6 +283,7 @@ static void refresh_chat(Tui *t)
     } else {
         sb_free(&message);
     }
+    t->poll_failed = !ok && !message.len;
 }
 
 int tui_tick(Tui *t)

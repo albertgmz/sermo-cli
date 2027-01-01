@@ -805,7 +805,7 @@ class SignIn(Terminal):
         self.press(b"/dos\r", "Dos: x")
         self.press(b"\r", "responde")
         self.type_password()
-        self.press(b"\r", "Sesión iniciada como tester", "[c]Responder", "responde")
+        self.press(b"\r", "Sesión iniciada como tester", "[c]Resp", "responde")
         self.will_write("hola")
         self.press(b"c", "¿Enviar? s/n")
         self.press(b"s", "Enviado")
@@ -914,6 +914,32 @@ class Everyday(Terminal):
         self.idle(1)
         self.assertNotIn("mensajes nuevos", self.output[mark:].decode(errors="ignore"))
         self.assertEqual(mock_server.WRITES[0], ("PUT", "/api/v1/conversations/5/read", {}))
+        self.quit()
+
+    def test_new_messages_are_announced_beside_a_message(self):
+        path = "/api/v1/conversations/5"
+        self.open_long_chat(24)
+        self.press(b"\r", "página 3 de 3", "largo", "Comando")
+        self.press(b"g", "1-17 de 20", "Comando")  # away from the end
+        self.fixture(path, dict(mock_server.FIXTURES[path], messageCount=45))
+        self.see("[2 mensajes nuevos ↓]", since=len(self.output))
+        self.press(b"o", "[2 mensajes nuevos ↓]", "Este mensaje no tiene adjuntos")
+        self.idle(1)
+        self.assertIn("[2 mensajes nuevos ↓]", plain(self.status_line().encode()).decode())
+        self.assertIn("Este mensaje no tiene adjuntos", self.status_line())
+        grid = self.resized(16, 50)  # no room for both: the notice gets shorter, not the message
+        self.assertIn("[2 ↓] » Este mensaje no tiene adjuntos", grid.lines[15])
+        self.quit()
+
+    def test_error_of_a_poll_goes_away_with_the_next_one(self):
+        path = "/api/v1/conversations/5"
+        self.open_long_chat(24)
+        self.press(b"\r", "página 3 de 3", "largo", "Comando")
+        chat = mock_server.FIXTURES[path]
+        self.drop_fixture(path)
+        self.see("Error del servidor (404)", since=len(self.output))
+        mock_server.FIXTURES[path] = chat
+        self.see("Comando: ", since=len(self.output))
         self.quit()
 
     def open_chat(self, title, shown):
@@ -1072,12 +1098,16 @@ class Everyday(Terminal):
         self.opened(editor="sleep 1; echo cuerpo >", refresh_ms="300")
         self.press(UP * 2 + b"\r", "Charla")
         self.press(b"\r", "que bola")
+        chat = mock_server.FIXTURES["/api/v1/conversations/3"]
         self.drop_fixture("/api/v1/conversations/3")  # from now on every poll fails
+        self.see("Error del servidor (404)", since=len(self.output))
         self.press(b"c", "¿Enviar? s/n")
         self.press(b"s", "Borrador: ")
         del mock_server.READS[:]
         self.idle(1)
         self.assertIn("/api/v1/conversations/3", mock_server.READS)
+        mock_server.FIXTURES["/api/v1/conversations/3"] = chat  # and now they work again
+        self.idle(1)
         self.assertIn("Borrador: ", self.status_line())
         self.assertEqual(len(self.drafts()), 1)
         self.assertIn(self.drafts()[0], self.status_line())
@@ -1088,7 +1118,7 @@ class Everyday(Terminal):
         moving = "[AvPág/RePág]Pantalla [g/G]Inicio/Fin"
         rows, lines = "[↑↓]Mover " + moving, "[↑↓]Línea " + moving + " [n/p]Mensaje"
         listed = "[?]Ayuda [Enter]Abrir [r]Recargar [b]Atrás"
-        writing = " [c]Responder [R]Citar [e]Editar [d]Borrar"
+        writing = " [c]Resp [R]Citar [e]Edit [d]Borrar"
         self.see(rows, "[?]Ayuda [Enter]Abrir [/]Buscar [r]Recargar [q]Salir")
         self.press(b"/dos\r", "Dos: x", rows, listed, "Comando")
         self.press(b"\r", "responde", lines, "[?]Ayuda [r]Recargar [b]Atrás" + writing, "Comando")
@@ -1600,7 +1630,7 @@ def zombies(parent):
 
 
 class TuiAttachments(Terminal):
-    idle, grid, assert_framed = Everyday.idle, Everyday.grid, Everyday.assert_framed
+    idle, grid, assert_framed, fixture = Everyday.idle, Everyday.grid, Everyday.assert_framed, Everyday.fixture
 
     def open_thread(self, **changes):
         tmp = tempfile.TemporaryDirectory()
@@ -1622,7 +1652,14 @@ class TuiAttachments(Terminal):
         text = "\n".join(grid.lines)
         for line in ("│ Adjunto: foto.jpg (184 KB)", "│ Adjunto: datos.zip (2 KB)", "│ Adjunto: adjunto-3 (9 B)"):
             self.assertIn(line, text)
-        self.assertIn("[o]Ver [c]Responder [R]Citar [e]Editar [d]Borrar", grid.lines[22])
+        bar = "[?]Ayuda [r]Recargar [b]Atrás %s[o]Ver [c]Resp [R]Citar [e]Edit [d]Borrar"
+        self.assertIn(bar % "", grid.lines[22])
+        thread = mock_server.FIXTURES["/api/v1/threads/20"]
+        long = dict(thread, thread=dict(thread["thread"], replyCount=45))
+        self.fixture("/api/v1/threads/20", long)  # with pages it is the longest bar there is
+        self.press(b"r", "página 1 de 3", "Comando")
+        self.idle(0.1)
+        self.assertIn(bar % "[<>]Pág ", self.grid().lines[22])
         self.press(b"nn", BAR + "─ #2 alice", "Comando")
         self.idle(0.1)
         bar = self.grid().lines[22]
