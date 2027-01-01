@@ -107,6 +107,10 @@ static void move(Tui *t, long long delta)
     Screen *s = tui_current(t);
     size_t *at = tui_is_text(s) ? &s->top : &s->sel;
     long long limit = tui_is_text(s) ? INT_MAX : (long long)s->count - 1; /* drawing clamps text */
+    if (t->help) {
+        at = &t->help_top;
+        limit = (long long)tui_help_hidden(t);
+    }
     long long to = (long long)*at + delta;
     if (to > limit)
         to = limit;
@@ -135,17 +139,12 @@ static void page_down(Tui *t)
 
 static void to_top(Tui *t)
 {
-    Screen *s = tui_current(t);
-    *(tui_is_text(s) ? &s->top : &s->sel) = 0;
+    move(t, -(long long)INT_MAX);
 }
 
 static void to_bottom(Tui *t)
 {
-    Screen *s = tui_current(t);
-    if (tui_is_text(s))
-        s->top = (size_t)-1; /* drawing clamps to the end */
-    else
-        s->sel = s->count ? s->count - 1 : 0;
+    move(t, INT_MAX);
 }
 
 /* Moves the selection to another post and scrolls to its header. */
@@ -201,6 +200,7 @@ static void refresh(Tui *t)
 static void show_help(Tui *t)
 {
     t->help = 1;
+    t->help_top = 0;
 }
 
 void tui_ask(Tui *t, const char *label, void (*submit)(Tui *, const char *))
@@ -259,13 +259,15 @@ static void prompt_key(Tui *t, int key)
 static const struct {
     int key;
     void (*run)(Tui *);
+    int moves; /* it also scrolls the help */
 } bindings[] = {
-    {TUI_UP, line_up},    {'k', line_up},    {TUI_DOWN, line_down}, {'j', line_down},  {TUI_PGUP, page_up},
-    {TUI_PGDN, page_down}, {' ', page_down}, {'\r', open_item},     {'\n', open_item}, {TUI_ESC, go_back},
-    {'b', go_back},       {'q', quit_or_back}, {'r', refresh},      {'<', previous_page}, {'>', next_page},
-    {'?', show_help},      {'/', start_search},  {'n', next_post},    {'p', previous_post},
-    {'c', tui_compose},   {'R', tui_quote},      {'e', tui_edit},     {'d', tui_delete},
-    {'g', to_top},        {'G', to_bottom},  {'u', tui_open_unread},
+    {TUI_UP, line_up, 1},      {'k', line_up, 1},      {TUI_DOWN, line_down, 1}, {'j', line_down, 1},
+    {TUI_PGUP, page_up, 1},    {TUI_PGDN, page_down, 1}, {' ', page_down, 1},    {'g', to_top, 1},
+    {'G', to_bottom, 1},       {'\r', open_item, 0},   {'\n', open_item, 0},     {TUI_ESC, go_back, 0},
+    {'b', go_back, 0},         {'q', quit_or_back, 0}, {'r', refresh, 0},        {'<', previous_page, 0},
+    {'>', next_page, 0},       {'?', show_help, 0},    {'/', start_search, 0},   {'n', next_post, 0},
+    {'p', previous_post, 0},   {'c', tui_compose, 0},  {'R', tui_quote, 0},      {'e', tui_edit, 0},
+    {'d', tui_delete, 0},      {'u', tui_open_unread, 0},
 };
 
 static void handle_key(Tui *t, int key)
@@ -274,16 +276,17 @@ static void handle_key(Tui *t, int key)
         prompt_key(t, key);
         return;
     }
-    if (t->help) {
-        t->help = 0; /* any key closes it */
+    size_t count = sizeof bindings / sizeof bindings[0], i = 0;
+    while (i < count && bindings[i].key != key)
+        i++;
+    /* Any key closes the help, except those that scroll it when it does not fit. */
+    if (t->help && !(i < count && bindings[i].moves && tui_help_hidden(t))) {
+        t->help = 0;
         return;
     }
-    for (size_t i = 0; i < sizeof bindings / sizeof bindings[0]; i++) {
-        if (bindings[i].key == key) {
-            sb_free(&t->message);
-            bindings[i].run(t);
-            return;
-        }
+    if (i < count) {
+        sb_free(&t->message);
+        bindings[i].run(t);
     }
 }
 

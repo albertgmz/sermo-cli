@@ -95,6 +95,8 @@ void canvas_rule(Canvas *c, int row, const char *first, const char *last, const 
     canvas_put(c, ST_TITLE, title, room - info_cols, 0);
     canvas_print(c, ST_BORDER, " ]");
     canvas_fill(c, ST_BORDER, "═", c->left - 1 - info_cols);
+    /* The terminal may have drawn the title wider than counted. */
+    canvas_at(c, row, c->cols - info_cols);
     if (info_cols) {
         canvas_print(c, ST_BORDER, "[ ");
         canvas_print(c, ST_BRIGHT, info);

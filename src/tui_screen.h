@@ -57,6 +57,7 @@ typedef struct Tui Tui;
 struct Tui {
     Api *api;
     int has_key, quit, help, colour;
+    size_t help_top; /* first line of the help in view */
     int drop; /* ignore the rest of the keys already read */
     int rows, cols;
     long long refresh_ms; /* between polls of an open conversation */
@@ -88,6 +89,8 @@ void tui_content_free(Screen *s);
 
 /* Drawing (tui_draw.c). */
 size_t tui_view_height(const Tui *t);
+/* Lines of the help that do not fit. */
+size_t tui_help_hidden(const Tui *t);
 void tui_scroll_to_selected(Tui *t);
 
 /* Opening targets, read marks and refresh (tui_open.c). */

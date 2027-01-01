@@ -78,7 +78,7 @@ siendo un archivo privado tuyo.
 | `<` `>`              | Previous / next page                                         |
 | `/`                  | Search (from the forum list)                                 |
 | `r`                  | Reload                                                       |
-| `?`                  | Ayuda completa; cualquier tecla la cierra                    |
+| `?`                  | Ayuda completa; cualquier tecla la cierra (si no cabe, las de moverse la desplazan) |
 | `u`                  | Abrir el hilo en el primer mensaje no leído                  |
 | `n` `p`              | Seleccionar mensaje siguiente / anterior                     |
 | `c`                  | Responder; hilo o chat nuevo en las listas                   |
@@ -127,7 +127,7 @@ La interfaz imita a las BBS de los 80 y 90: marcos dobles, 16 colores y barra de
 
 ## Footprint
 
-Measured on Linux x86-64: binary 774 KiB (792,872 bytes); resident memory of the UI on a thread screen about 4 MB
+Measured on Linux x86-64: binary 778 KiB (796,968 bytes); resident memory of the UI on a thread screen about 4 MB
 (guest, over HTTPS).
 
 ## Known limits

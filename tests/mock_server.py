@@ -104,6 +104,15 @@ FIXTURES.update({
                   "<blockquote>citado</blockquote><p>┌─ #5 admin ─┐"), author=dict(ALICE, username="ana😀漢")),
         post(1701, 1, "corto")]},
 })
+# Symbols that the emoji selector (U+FE0F) makes two columns wide in some terminals and not in others.
+HEART_TITLE = "\u2764\ufe0f Cuba \u26a0\ufe0f"
+FIXTURES.update({
+    "/api/v1/threads/18": {"thread": {"id": 18, "title": HEART_TITLE, "replyCount": 21}},
+    "/api/v1/threads/18/posts": {"items": [
+        dict(post(1800, 21, "intacto"), author=dict(ALICE, username="ana\u2764\ufe0f"))]},
+    "/api/v1/threads/19": {"thread": {"id": 19, "title": HEART_TITLE * 20, "replyCount": 0}},
+    "/api/v1/threads/19/posts": {"items": [post(1900, 0, "intacto \u2764\ufe0f" + "\u26a0\ufe0f" * 90)]},
+})
 PAGE2["/api/v1/threads/16/posts"] = {"items": [post(1624, 24, "ultimo")]}
 PAGE2["/api/v1/conversations/5/messages"] = {"total": None, "items": [post(520, 0, "medio")]}
 PAGE3 = {"/api/v1/conversations/5/messages": {"total": None, "items": [
@@ -113,6 +122,9 @@ SEARCHES = {
                            "thread": {"id": 16, "title": "Huecos"}}],
     "q=emoji&limit=20": [{"post": {"id": 1700, "excerpt": "😀漢字 " * 30},
                           "thread": {"id": 17, "title": WIDE_TITLE}}],
+    "q=corazon&limit=20": [{"post": {"id": 1800, "excerpt": HEART_TITLE * 20},
+                            "thread": {"id": 18, "title": HEART_TITLE}}],
+    "q=corazones&limit=20": [{"post": {"id": 1900, "excerpt": "x"}, "thread": {"id": 19, "title": HEART_TITLE * 20}}],
     "q=falsa&limit=20": [{"post": {"id": 300, "excerpt": "x"}, "thread": {"id": 13, "title": "Falsa"}}],
     "q=dos&limit=20": [{"post": {"id": 140, "excerpt": "x"}, "thread": {"id": 14, "title": "Dos"}}],
     "q=lejos&limit=20": [{"post": {"id": 1521, "position": 21, "excerpt": "x"},

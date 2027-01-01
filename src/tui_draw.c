@@ -11,7 +11,7 @@
 
 #define CURSOR "█"
 #define COLUMNS_MIN 38 /* narrower lists and posts go without numbers, columns and frames */
-#define TIME_COLS 6    /* " 03:04", the end of the date column */
+#define DAY_COLS 10    /* of a date, without its time */
 
 static void read_size(Tui *t)
 {
@@ -26,9 +26,43 @@ static int lists_threads(const Screen *s)
     return s->kind == SCR_THREADS || s->kind == SCR_RECENT;
 }
 
+static const struct {
+    const char *keys, *what; /* what: NULL for a section */
+} help_lines[] = {
+    {"Moverse", NULL},
+    {"Flechas, j k", "mover o desplazar una línea"},
+    {"AvPág, RePág", "una pantalla (también Espacio)"},
+    {"g G", "primero / último"},
+    {"n p", "mensaje siguiente / anterior"},
+    {"< >", "página anterior / siguiente"},
+    {"Abrir y volver", NULL},
+    {"Enter", "abrir"},
+    {"Esc, b, q", "atrás; q sale del programa en Foros"},
+    {"u", "abrir el hilo en el primer mensaje no leído"},
+    {"/", "buscar (en Foros)"},
+    {"r", "recargar"},
+    {"Escribir", NULL},
+    {"c", "responder; hilo o chat nuevo en las listas"},
+    {"R e d", "citar, editar, borrar el mensaje seleccionado"},
+};
+#define HELP_COUNT (sizeof help_lines / sizeof help_lines[0])
+
 static Layout layout_of(const Tui *t)
 {
-    return tui_layout(t->rows, t->cols, !t->help && lists_threads(&t->stack[t->depth - 1]));
+    enum { BANNER_HEIGHT = 3 };
+    Layout l = tui_layout(t->rows, t->cols, !t->help && lists_threads(&t->stack[t->depth - 1]));
+    if (t->help && l.banner && (size_t)l.height < HELP_COUNT) { /* the help needs its rows */
+        l.banner = 0;
+        l.top -= BANNER_HEIGHT;
+        l.height += BANNER_HEIGHT;
+    }
+    return l;
+}
+
+size_t tui_help_hidden(const Tui *t)
+{
+    size_t height = tui_view_height(t);
+    return height < HELP_COUNT ? HELP_COUNT - height : 0;
 }
 
 size_t tui_view_height(const Tui *t)
@@ -56,12 +90,30 @@ static void end_row(Canvas *c, const Layout *l, int row)
 
 /* Lists ------------------------------------------------------------------- */
 
-/* The right-hand columns that fit next to a readable label. */
+/* The columns of a thread that fit in room, cut after the day, the replies or the author. */
+static int thread_cols(int room)
+{
+    static const int cuts[] = {31, 19, 13};
+    for (size_t i = 0; i < sizeof cuts / sizeof cuts[0]; i++)
+        if (cuts[i] <= room)
+            return cuts[i];
+    return 0;
+}
+
+/* The right-hand columns that fit next to a short label. */
 static int detail_cols(const Screen *s, const Item *item, int width)
 {
+    /* LABEL: the number, the mark and the start of a title; an alert also has its type. */
+    enum { THREAD_LABEL = 19, ALERT_LABEL = 26, URL_MIN = 12, ALL_MIN = 98 };
     int cols = item->detail ? (int)utf8_width(item->detail) : 0;
-    if (lists_threads(s) && width < 98)
-        cols -= TIME_COLS;
+    if (lists_threads(s))
+        return width >= ALL_MIN ? cols : thread_cols(width - THREAD_LABEL);
+    if (s->kind == SCR_ALERTS) {
+        int room = width - ALERT_LABEL;
+        if (room < URL_MIN)
+            return 0;
+        return room < cols ? room : cols;
+    }
     return width - cols >= COLUMNS_MIN ? cols : 0;
 }
 
@@ -195,30 +247,49 @@ static void follow_selection(Screen *s, const size_t *starts, size_t height)
         s->sel = i ? i - 1 : 0;
 }
 
-/* The line on top of a post. The selected one is inverted, which needs no colour. */
-static void draw_post_header(Canvas *c, const Screen *s, const Post *post, int selected, int boxed)
+/* The date gives way to the number and the author: first its time, then all of it. */
+static int date_cols(const Post *post, int room)
 {
-    Style corner = selected ? ST_PROMPT : ST_LINE, line = barred(ST_LINE, selected);
-    Style date = barred(ST_DETAIL, selected);
-    int date_cols = (int)strlen(post->date);
+    int cols = (int)strlen(post->date);
+    if (cols > room)
+        cols = DAY_COLS;
+    return cols <= room ? cols : 0;
+}
+
+#define HEADER_TAIL 4 /* " " before the date and " ─┐" after it */
+
+/* The end of a framed header, at a fixed column: the terminal may have drawn the author wider than counted. */
+static void draw_header_tail(Canvas *c, const Layout *l, const Post *post, int row, int date, int selected)
+{
+    Style line = barred(ST_LINE, selected);
+    int tail = date + HEADER_TAIL;
+    canvas_fill(c, line, "─", c->left - tail);
+    canvas_at(c, row, l->framed + l->width - tail + 1);
+    canvas_print(c, line, date ? " " : "─");
+    canvas_put(c, barred(ST_DETAIL, selected), post->date, date, 0);
+    canvas_print(c, line, date ? " ─" : "──");
+    canvas_print(c, selected ? ST_PROMPT : ST_LINE, "┐");
+}
+
+/* The line on top of a post. The selected one is inverted, which needs no colour. */
+static void draw_post_header(Canvas *c, const Layout *l, const Screen *s, const Post *post, int row, int selected)
+{
+    int boxed = l->width >= COLUMNS_MIN;
     sb_t who = {0};
     sb_append(&who, boxed ? "─ " : "--- ");
     if (s->kind == SCR_THREAD)
         sb_appendf(&who, "#%lld ", post->position);
     sb_append(&who, post->author);
     if (boxed)
-        canvas_print(c, corner, "┌");
-    canvas_put(c, barred(ST_HEADER, selected), who.data, c->left - date_cols - 5, 0);
-    canvas_print(c, line, " ");
-    if (boxed) {
-        canvas_fill(c, line, "─", c->left - date_cols - 4);
-        canvas_print(c, line, " ");
-    }
-    canvas_print(c, date, post->date);
-    if (boxed) {
-        canvas_print(c, line, " ─");
-        canvas_print(c, corner, "┐");
-    }
+        canvas_print(c, selected ? ST_PROMPT : ST_LINE, "┌");
+    int room = c->left - 1 - (boxed ? HEADER_TAIL : 0);
+    int date = date_cols(post, room - (int)utf8_width(who.data));
+    canvas_put(c, barred(ST_HEADER, selected), who.data, boxed ? room - date : c->left, 0);
+    canvas_print(c, barred(ST_LINE, selected), " ");
+    if (boxed)
+        draw_header_tail(c, l, post, row, date, selected);
+    else
+        canvas_put(c, barred(ST_DETAIL, selected), post->date, date, 0);
     sb_free(&who);
 }
 
@@ -257,7 +328,7 @@ static void draw_line(Canvas *c, const Layout *l, const Screen *s, const size_t 
     size_t end = post + 1 < s->nposts ? starts[post + 1] : s->lines;
     begin_row(c, l, row);
     if (s->nposts && at == starts[post]) {
-        draw_post_header(c, s, &s->posts[post], post == s->sel, boxed);
+        draw_post_header(c, l, s, &s->posts[post], row, post == s->sel);
     } else if (s->nposts && boxed && at < s->lines) {
         draw_post_line(c, l, text, row, post == s->sel, at + 1 == end);
     } else {
@@ -308,40 +379,22 @@ void tui_scroll_to_selected(Tui *t)
 
 /* Help -------------------------------------------------------------------- */
 
-static void draw_help(Canvas *c, const Layout *l)
+static void draw_help(Tui *t, Canvas *c, const Layout *l)
 {
-    static const struct {
-        const char *keys, *what; /* what: NULL for a section */
-    } lines[] = {
-        {"Moverse", NULL},
-        {"Flechas, j k", "mover o desplazar una línea"},
-        {"AvPág, RePág", "una pantalla (también Espacio)"},
-        {"g G", "primero / último"},
-        {"n p", "mensaje siguiente / anterior"},
-        {"< >", "página anterior / siguiente"},
-        {"Abrir y volver", NULL},
-        {"Enter", "abrir"},
-        {"Esc, b, q", "atrás; q sale del programa en Foros"},
-        {"u", "abrir el hilo en el primer mensaje no leído"},
-        {"/", "buscar (en Foros)"},
-        {"r", "recargar"},
-        {"Escribir", NULL},
-        {"c", "responder; hilo o chat nuevo en las listas"},
-        {"R e d", "citar, editar, borrar el mensaje seleccionado"},
-    };
-    size_t count = sizeof lines / sizeof lines[0];
-    for (size_t i = 0; i < (size_t)l->height; i++) {
-        int row = l->top + (int)i;
+    if (t->help_top > tui_help_hidden(t))
+        t->help_top = tui_help_hidden(t);
+    for (int row = l->top; row < l->top + l->height; row++) {
+        size_t i = t->help_top + (size_t)(row - l->top);
         begin_row(c, l, row);
-        if (i < count && !lines[i].what) {
+        if (i < HELP_COUNT && !help_lines[i].what) {
             canvas_print(c, ST_LINE, "── ");
-            canvas_print(c, ST_HEADER, lines[i].keys);
+            canvas_print(c, ST_HEADER, help_lines[i].keys);
             canvas_print(c, ST_LINE, " ");
             canvas_fill(c, ST_LINE, "─", c->left);
-        } else if (i < count) {
+        } else if (i < HELP_COUNT) {
             canvas_print(c, ST_TITLE, l->framed ? "   " : "");
-            canvas_put(c, ST_TITLE, lines[i].keys, 16, 1);
-            canvas_print(c, ST_TEXT, lines[i].what);
+            canvas_put(c, ST_TITLE, help_lines[i].keys, 16, 1);
+            canvas_print(c, ST_TEXT, help_lines[i].what);
         }
         end_row(c, l, row);
     }
@@ -361,8 +414,8 @@ static size_t unread_forums(const Tui *t)
 static void draw_banner(const Tui *t, Canvas *c)
 {
     static const char *const logo[] = {"  █▀▀ █▀▀ █▀█ █▀▄▀█ █▀█ ▄▄ █▀▀ █   █  ", "  ▄▄█ ██▄ █▀▄ █ ▀ █ █▄█    █▄▄ █▄▄ █  "};
-    static const char *const name[] = {"░▒▓█ FCUBA.NET █▓▒░", "Foro en modo texto"};
-    enum { INFO_COLS = 20 };
+    static const char *const name[] = {"▒▓█ FCUBA.NET █▓▒", "Foro en modo texto"};
+    enum { INFO_COLS = 19 };
     char info[2][48];
     snprintf(info[0], sizeof info[0], "Usuario: %s", t->has_key ? "Miembro" : "Invitado");
     if (t->has_key)
@@ -394,12 +447,15 @@ static void screen_name(const Tui *t, const Screen *s, sb_t *out)
     sb_append(out, s->title ? s->title : s->name);
 }
 
-/* Page, and lines in view or selected row. */
+/* Page, and lines in view or selected row; of the help, only when it does not fit. */
 static void position(const Tui *t, const Screen *s, sb_t *out)
 {
     sb_append(out, "");
-    if (t->help)
+    if (t->help) {
+        if (tui_help_hidden(t))
+            sb_appendf(out, "%zu-%zu de %zu", t->help_top + 1, t->help_top + tui_view_height(t), HELP_COUNT);
         return;
+    }
     if (tui_is_text(s) || s->kind == SCR_THREADS)
         sb_appendf(out, "página %lld de %lld", s->page, s->pages);
     const char *dot = out->len ? " · " : "";
@@ -464,6 +520,11 @@ static const char *moving_hints(const Screen *s)
                           : "[↑↓]Mover [AvPág/RePág]Pantalla [g/G]Inicio/Fin";
 }
 
+static const char *help_hints(const Tui *t)
+{
+    return tui_help_hidden(t) ? "[↑↓]Ver más [Otra tecla]Cerrar la ayuda" : "[Cualquier tecla]Cerrar la ayuda";
+}
+
 /* The keys that move go on the lower side of the frame, and the others on a bar under it. */
 static void draw_keys(const Tui *t, const Screen *s, Canvas *c)
 {
@@ -479,7 +540,7 @@ static void draw_keys(const Tui *t, const Screen *s, Canvas *c)
     tui_fit_keys(&bar, all.data, c->cols - 1);
     canvas_row(c, t->rows - 1);
     canvas_print(c, ST_BAR, " ");
-    canvas_keys(c, ST_BAR_KEY, ST_BAR, t->help ? "[Cualquier tecla]Cerrar la ayuda" : bar.data);
+    canvas_keys(c, ST_BAR_KEY, ST_BAR, t->help ? help_hints(t) : bar.data);
     canvas_fill(c, ST_BAR, " ", c->left);
     sb_free(&all);
     sb_free(&moving);
@@ -515,7 +576,8 @@ static void draw_prompt(const Tui *t, const Layout *l, const Screen *s, Canvas *
         canvas_print(c, ST_PROMPT, l->framed && room >= 2 ? "» " : "");
         canvas_print(c, ST_TITLE, t->message.data);
     } else if (t->help) {
-        canvas_print(c, ST_PROMPT, "Pulsa cualquier tecla para volver ");
+        canvas_print(c, ST_PROMPT,
+                     tui_help_hidden(t) ? "↑↓ más, otra tecla vuelve " : "Pulsa cualquier tecla para volver ");
         canvas_print(c, ST_BRIGHT, CURSOR);
     } else {
         draw_idle(t, l, s, c);
@@ -529,7 +591,7 @@ void tui_render(Tui *t)
     Layout l = layout_of(t);
     Canvas c = {.rows = t->rows, .cols = t->cols, .colour = t->colour};
     if (t->help)
-        draw_help(&c, &l);
+        draw_help(t, &c, &l);
     else if (tui_is_text(s)) {
         draw_text(&c, &l, s);
         if (s->kind == SCR_CHAT)

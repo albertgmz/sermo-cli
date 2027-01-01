@@ -33,6 +33,8 @@ size_t utf8_valid(const char *s);
 char *str_oneline(const char *s);
 /* Decodes the first character of s (left > 0 bytes); *wc is -1 for an invalid byte. Returns its length. */
 size_t utf8_next(const char *s, size_t left, long *wc);
+/* Length and columns of the character at s, with the emoji selector after it; columns < 0 if unprintable. */
+size_t utf8_glyph(const char *s, size_t left, int *cols);
 /* Terminal columns used by a UTF-8 string; needs setlocale(LC_CTYPE, ...). */
 size_t utf8_width(const char *s);
 /* "2026-01-02T03:04:05.000Z" -> "2026-01-02 03:04" (UTC); "" if not ISO. */

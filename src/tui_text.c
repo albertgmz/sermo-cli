@@ -1,20 +1,10 @@
 /* Width-aware fitting and wrapping of text, and key decoding. */
 #include <string.h>
-#include <wchar.h>
 
 #include "tui.h"
 #include "util.h"
 
 /* Text -------------------------------------------------------------------- */
-
-/* Length and columns of the first character; columns < 0 if unprintable. */
-static size_t glyph(const char *s, size_t left, int *cols)
-{
-    long wc;
-    size_t n = utf8_next(s, left, &wc);
-    *cols = wc < 0 ? -1 : wcwidth((wchar_t)wc);
-    return n;
-}
 
 void tui_fit(sb_t *out, const char *s, int cols, int pad)
 {
@@ -23,7 +13,7 @@ void tui_fit(sb_t *out, const char *s, int cols, int pad)
     sb_append(out, "");
     while (left) {
         int width;
-        size_t n = glyph(s, left, &width);
+        size_t n = utf8_glyph(s, left, &width);
         int shown = width < 0 ? 1 : width;
         if (used + shown > cols)
             break;
@@ -44,7 +34,7 @@ static size_t fit_length(const char *s, size_t len, int width, size_t *space)
     *space = 0;
     while (i < len) {
         int cols;
-        size_t n = glyph(s + i, len - i, &cols);
+        size_t n = utf8_glyph(s + i, len - i, &cols);
         cols = cols < 0 ? 1 : cols;
         if (i && used + cols > width)
             break;

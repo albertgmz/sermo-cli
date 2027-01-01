@@ -247,7 +247,8 @@ def char_cols(char):
 class Grid:
     """What a terminal of that size shows after the output; broken lists the writes that do not fit."""
 
-    def __init__(self, output, rows, cols):
+    def __init__(self, output, rows, cols, widens=True):
+        self.widens = widens  # whether U+FE0F makes the symbol before it two columns wide, as in tmux 3.6
         self.cells = [[" "] * cols for _ in range(rows)]
         self.rows, self.cols, self.row, self.col = rows, cols, 0, 0
         self.broken = []
@@ -270,9 +271,12 @@ class Grid:
             self.cells = [[" "] * self.cols for _ in range(self.rows)]
 
     def write(self, char):
-        cols = char_cols(char)
-        if not cols:
-            return
+        if char == "\ufe0f" and self.widens and self.col and char_cols(self.cells[self.row][self.col - 1] or "漢") == 1:
+            char, cols = "", 1  # the second half of the symbol
+        else:
+            cols = char_cols(char)
+            if not cols:
+                return
         if self.row >= self.rows or self.col + cols > self.cols:
             self.broken.append(("outside", self.row, self.col, char))
             return
@@ -714,8 +718,26 @@ class Everyday(Terminal):
         while time.monotonic() < deadline:
             self.read()
 
-    def grid(self, since=0, rows=24, cols=80):
-        return Grid(self.output[since:], rows, cols)
+    def grid(self, since=0, rows=24, cols=80, widens=True):
+        return Grid(self.output[since:], rows, cols, widens)
+
+    def resized(self, rows, cols):
+        """What is drawn after resizing the terminal."""
+        self.idle(0.1)
+        mark = len(self.output)
+        self.resize(rows, cols)
+        self.proc.send_signal(signal.SIGWINCH)
+        self.see(f"\x1b[{rows};1H", since=mark)
+        self.idle(0.1)
+        grid = self.grid(mark, rows, cols)
+        self.assertEqual(grid.broken, [])
+        return grid
+
+    def pressed(self, keys, rows, cols):
+        """What is drawn after a key."""
+        mark = self.press(keys, f"\x1b[{rows};1H")
+        self.idle(0.1)
+        return self.grid(mark, rows, cols)
 
     def status_line(self):
         return self.output[self.output.rindex(b"\x1b[24;1H"):].decode()
@@ -865,6 +887,113 @@ class Everyday(Terminal):
         self.assertEqual({row[78] for row in posts}, {"│"})
         self.assertIn("│ ┌─ #5 admin ─┐", "\n".join(grid.lines))  # text of a post, inside its frame
         self.quit()
+
+    def test_emoji_selector_does_not_move_the_borders(self):
+        self.opened(None)
+        for search in (b"/corazon\r", b"/corazones\r"):
+            for keys, text in ((search, "Cuba"), (b"\r", "intacto")):
+                self.press(keys, text, "Comando")
+                self.idle(0.1)
+                for widens in (True, False):
+                    grid = self.grid(widens=widens)
+                    with self.subTest(search=search, text=text, widens=widens):
+                        self.assert_framed(grid)
+                        self.assertTrue(grid.lines[3].startswith("╠═[ "), grid.lines[3])
+                        self.assertEqual("[ página 1 de " in grid.lines[3], text == "intacto")
+                        self.assertIn(text, "\n".join(grid.lines[4:-3]))
+            self.assertEqual(grid.cells[4][1] + grid.cells[4][78], "┌┐")
+            self.assertIn(WHEN + " ─┐║", grid.lines[4])
+            self.press(b"b", "Comando")
+            self.press(b"b", "Foro Libre", "Comando")
+        self.quit(b"q")
+
+    def test_help_shows_every_line_or_scrolls(self):
+        last = "R e d           citar, editar, borrar"
+        self.opened(None)
+        for rows, cols in ((24, 80), (20, 80), (19, 80)):
+            self.resized(rows, cols)
+            for key in (DOWN, b"x"):
+                grid = self.pressed(b"?", rows, cols)
+                self.assert_framed(grid)
+                self.assertIn("── Moverse", grid.lines[4 if rows == 24 else 1])
+                self.assertIn(last, "\n".join(grid.lines))
+                self.press(key, "[ Foros ]", "Comando")
+        for rows, cols in ((12, 80), (9, 80), (5, 24)):
+            self.resized(rows, cols)
+            for end in (b"G", DOWN * 15, b" " * 15):
+                with self.subTest(rows=rows, cols=cols, end=end):
+                    grid = self.pressed(b"?", rows, cols)
+                    self.assertIn("de 15", grid.lines[0])
+                    self.assertIn("más", grid.lines[-1])
+                    self.assertNotIn("R e d", "\n".join(grid.lines))
+                    grid = self.pressed(end, rows, cols)
+                    self.assertIn("R e d", "\n".join(grid.lines))
+                    self.assertIn("15 de 15", grid.lines[0])
+                    self.assertIn("Moverse", "\n".join(self.pressed(b"g", rows, cols).lines))
+                    self.assertNotIn("Ayuda", self.pressed(b"x", rows, cols).lines[0])
+        self.assertIn("── Moverse", self.pressed(b"?", rows, cols).lines[1])
+        os.write(self.master, b"G")
+        self.assertIn("── Moverse", self.resized(24, 80).lines[4])  # it fits again
+        self.press(DOWN, "[ Foros ]", "Comando")
+        self.quit(b"q")
+
+    def test_narrow_post_headers_keep_number_and_author(self):
+        self.opened(None)
+        self.press(b"/lejos\r", "Nuevo: x")
+        self.press(b"\r", "sin leer", "Comando")
+        for cols, header in ((30, "--- #21 alice " + WHEN), (24, "--- #21 alice 2026-01-02"), (23, "--- #21 alice"),
+                             (13, "--- #21 alice")):
+            with self.subTest(cols=cols):
+                lines = [line.rstrip() for line in self.resized(24, cols).lines]
+                self.assertIn(header, lines)
+        self.resized(24, 80)
+        self.quit()
+
+    def test_long_author_outlives_the_date(self):
+        name = "a" * 22
+        self.fixture("/api/v1/threads/14/posts", {"items": [
+            dict(mock_server.post(140, 0, "abre"), author=dict(mock_server.ALICE, username=name))]})
+        self.opened(None)
+        self.press(b"/dos\r", "Dos: x")
+        self.press(b"\r", "abre", "Comando")
+        for cols, end in ((80, " " + WHEN + " ─┐"), (45, " 2026-01-02 ─┐"), (40, "───┐")):
+            with self.subTest(cols=cols):
+                grid = self.resized(24, cols)
+                self.assert_framed(grid)
+                self.assertRegex("\n".join(grid.lines), f"║┌─ #0 {name} ─*{end}║")
+        self.resized(24, 80)
+        self.quit()
+
+    def test_narrow_lists_keep_their_details(self):
+        self.opened()
+        self.press(b"\r", "Normal", "Comando")
+        for cols, shown in ((80, r"alice +2  2026-01-02"), (60, r"alice +2  2026-01-02"), (40, r"alice +2 "),
+                            (34, "alice")):
+            with self.subTest(cols=cols):
+                grid = self.resized(24, cols)
+                self.assertRegex("\n".join(grid.lines), "Normal.* " + shown)
+                if cols >= 40:
+                    self.assert_framed(grid)
+                    self.assertRegex(grid.lines[1 if cols < 78 else 4], "Tema +Autor +Resp")
+        self.resized(24, 80)
+        self.press(b"b", "Foro Libre", "Comando")
+        self.press(UP * 3 + b"\r", "reply", "Comando")
+        for cols in (70, 60, 40):
+            with self.subTest(cols=cols):
+                self.assertRegex("\n".join(self.resized(24, cols).lines), r"\* reply +Norm.* /hilos/10 ")
+        self.resized(24, 80)
+        self.press(b"b", "Foro Libre", "Comando")
+        self.quit(b"q")
+
+    def test_banner_fits_in_78_columns(self):
+        self.opened()
+        for cols in (78, 80):
+            grid = self.resized(24, cols)
+            self.assert_framed(grid)
+            self.assertIn("▒▓█ FCUBA.NET █▓▒ ", grid.lines[1])
+            self.assertIn(" Usuario: Miembro ", grid.lines[1])
+            self.assertRegex(grid.lines[2], "Foro en modo texto +Foros sin leer: 1 ")
+        self.quit(b"q")
 
     def test_sizes_from_tiny_to_large(self):
         self.opened(None)

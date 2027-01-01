@@ -219,6 +219,9 @@ static void test_util(void)
 
     CHECK(utf8_width("añ") == 2);
     CHECK(utf8_width("漢字") == 4);
+    CHECK(utf8_width("\u2764") == 1);
+    CHECK(utf8_width("\u2764\uFE0F") == 2); /* emoji selector */
+    CHECK(utf8_width("😀\uFE0F\uFE0F") == 2);
 
     sb_t sb = {0};
     sb_append(&sb, "ab");
@@ -274,6 +277,8 @@ static void test_fit(void)
     check_fit("ab", 4, 0, "ab", __LINE__);
     check_fit("a漢字", 4, 1, "a漢 ", __LINE__);
     check_fit("ñandú", 3, 0, "ñan", __LINE__);
+    check_fit("a\u2764\uFE0F", 2, 1, "a ", __LINE__);
+    check_fit("a\u2764\uFE0F", 4, 1, "a\u2764\uFE0F ", __LINE__);
     check_fit("a\x1b" "b\xc2\x9b" "c\xff" "d\n", 20, 0, "a?b?c?d?", __LINE__);
 }
 
@@ -355,6 +360,18 @@ static void test_rule(void)
     check_rule(20, "Un título muy largo", "", "<═[ Un título mu ]═>", __LINE__);
     check_rule(20, "漢字漢字漢字漢字", "", "<═[ 漢字漢字漢字 ]═>", __LINE__);
     check_rule(20, "Foros", "página 1 de 2", "<═[ Foros ]════════>", __LINE__); /* no room for both */
+}
+
+/* The right end has a place of its own, however wide the terminal draws the title. */
+static void test_rule_end(void)
+{
+    Canvas c = {.rows = 1, .cols = 30};
+    canvas_rule(&c, 1, "<", ">", "Foros", "1/3");
+    CHECK(strstr(c.out.data, "\x1b[1;22H\x1b[0m[ ") != NULL);
+    sb_free(&c.out);
+    canvas_rule(&c, 1, "<", ">", "Foros", "");
+    CHECK(strstr(c.out.data, "\x1b[1;30H\x1b[0m>") != NULL);
+    sb_free(&c.out);
 }
 
 static void test_compact_keys(void)
@@ -896,6 +913,7 @@ int main(void)
     test_canvas();
     test_styles();
     test_rule();
+    test_rule_end();
     test_compact_keys();
     test_keys();
     test_target();

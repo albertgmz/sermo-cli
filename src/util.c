@@ -176,14 +176,28 @@ size_t utf8_next(const char *s, size_t left, long *wc)
     return n;
 }
 
+size_t utf8_glyph(const char *s, size_t left, int *cols)
+{
+    static const char selector[] = "\xEF\xB8\x8F"; /* U+FE0F */
+    enum { SELECTOR = sizeof selector - 1 };
+    long wc;
+    size_t n = utf8_next(s, left, &wc);
+    *cols = wc < 0 ? -1 : wcwidth((wchar_t)wc);
+    /* Some terminals draw it in one column; counting the two of the others never goes past an edge. */
+    if (*cols == 1 && left - n >= SELECTOR && memcmp(s + n, selector, SELECTOR) == 0) {
+        *cols = 2;
+        n += SELECTOR;
+    }
+    return n;
+}
+
 size_t utf8_width(const char *s)
 {
     size_t width = 0, left = strlen(s);
     while (left) {
-        long wc;
-        size_t n = utf8_next(s, left, &wc);
-        int cols = wc < 0 ? 1 : wcwidth((wchar_t)wc);
-        width += cols > 0 ? (size_t)cols : 0;
+        int cols;
+        size_t n = utf8_glyph(s, left, &cols);
+        width += cols < 0 ? 1 : (size_t)cols; /* tui_fit draws a "?" for it */
         s += n;
         left -= n;
     }
