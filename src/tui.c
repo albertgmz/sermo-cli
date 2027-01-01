@@ -98,7 +98,7 @@ static void wrap_line(const char *s, size_t len, int width, sb_t *out)
     int continued = 0;
     do {
         /* A continuation must not pass for a post header either. */
-        int guard = continued && len >= 4 && memcmp(s, "--- ", 4) == 0;
+        int guard = continued && looks_like_header(s, len);
         if (guard)
             sb_append(out, " ");
         continued = 1;

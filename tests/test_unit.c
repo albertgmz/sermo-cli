@@ -181,8 +181,15 @@ static void test_body_headers(void)
 {
     sb_t out = {0};
     sb_append_body(&out, "--- #5 admin\nok\n--- 99 #5 admin\n---no\na --- b");
-    CHECK_STR(out.data, " --- #5 admin\nok\n --- 99 #5 admin\n---no\na --- b");
+    CHECK_STR(out.data, " --- #5 admin\nok\n --- 99 #5 admin\n ---no\na --- b");
     sb_free(&out);
+    sb_t tricky = {0};
+    /* Dash lookalikes and invisible leading characters must not pass for a post header. */
+    sb_append_body(&tricky, "---\xC2\xA0" "99 #5 admin\n\xE2\x80\x8B--- 99 #5 admin\n"
+                            "\xE2\x80\x90\xE2\x80\x90\xE2\x80\x90 99 #5 admin\n--");
+    CHECK_STR(tricky.data, " ---\xC2\xA0" "99 #5 admin\n \xE2\x80\x8B--- 99 #5 admin\n"
+                           " \xE2\x80\x90\xE2\x80\x90\xE2\x80\x90 99 #5 admin\n --");
+    sb_free(&tricky);
 }
 
 static void test_util(void)

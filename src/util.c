@@ -203,10 +203,37 @@ void format_date(const char *iso, char out[17])
     out[16] = '\0';
 }
 
+/* Characters a terminal shows as blank or zero width. */
+static int invisible(long cp)
+{
+    return cp == 0x09 || cp == 0x0D || cp == 0x20 || cp == 0xA0 || cp == 0x1680 ||
+           (cp >= 0x2000 && cp <= 0x200F) || (cp >= 0x2028 && cp <= 0x202F) || cp == 0x205F ||
+           cp == 0x2060 || cp == 0x3000 || cp == 0xFEFF;
+}
+
+/* Hyphen and the dash characters that look like it. */
+static int dash_like(long cp)
+{
+    return cp == '-' || (cp >= 0x2010 && cp <= 0x2015) || cp == 0x2043 || cp == 0x2212 ||
+           cp == 0xFE58 || cp == 0xFE63 || cp == 0xFF0D;
+}
+
+int looks_like_header(const char *s, size_t len)
+{
+    for (size_t i = 0; i < len;) {
+        long cp;
+        size_t n = utf8_next(s + i, len - i, &cp);
+        if (!invisible(cp))
+            return dash_like(cp);
+        i += n;
+    }
+    return 0;
+}
+
 void sb_append_body(sb_t *sb, const char *text)
 {
     for (;;) {
-        if (strncmp(text, "--- ", 4) == 0)
+        if (looks_like_header(text, strcspn(text, "\n")))
             sb_append(sb, " ");
         size_t n = strcspn(text, "\n");
         if (!text[n])

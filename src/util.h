@@ -19,7 +19,9 @@ void *xmalloc(size_t n);
 void *xrealloc(void *p, size_t n);
 char *xstrdup(const char *s);
 
-/* Appends a post body; a line that looks like a post header ("--- ") gets a leading space. */
+/* Whether a line's first visible character is a dash, like a post header ("--- 5 name date"). */
+int looks_like_header(const char *s, size_t len);
+/* Appends a post body; a line that looks like a post header gets a leading space. */
 void sb_append_body(sb_t *sb, const char *text);
 /* Trims ASCII whitespace in place and returns the new start. */
 char *trim(char *s);
