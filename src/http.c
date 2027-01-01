@@ -29,9 +29,11 @@
 #endif
 
 #define DEFAULT_TIMEOUT_MS 20000
-#define MIN_CONNECT_MS 2000
+#define NEXT_TRY_MS 250 /* how long an address may keep the others waiting */
+#define MAX_TRIES 8     /* shortcut: further addresses are ignored, raise it for a server with more */
 
 static char last_error[256];
+static int good_family; /* of the last address that connected, 0 at first */
 
 static struct {
     mbedtls_entropy_context entropy;
@@ -225,7 +227,17 @@ static int wait_fd(int fd, short events, long long deadline)
     }
 }
 
-static int connect_one(const struct addrinfo *a, long long deadline)
+typedef struct {
+    const struct addrinfo *order[MAX_TRIES];
+    struct pollfd fds[MAX_TRIES]; /* fd -1: it failed, and poll skips it */
+    int total;
+    int started;
+    int pending;
+    int error;
+    long long next_at;
+} Race;
+
+static int start_connect(const struct addrinfo *a)
 {
     int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
     if (fd < 0)
@@ -235,35 +247,93 @@ static int connect_one(const struct addrinfo *a, long long deadline)
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
 #endif
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
-    int error = 0;
-    socklen_t size = sizeof error;
-    if (connect(fd, a->ai_addr, a->ai_addrlen) == 0)
+    if (connect(fd, a->ai_addr, a->ai_addrlen) == 0 || errno == EINPROGRESS)
         return fd;
-    if (errno == EINPROGRESS && wait_fd(fd, POLLOUT, deadline) == 0 &&
-        getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0 && error == 0)
-        return fd;
-    if (error)
-        errno = error;
     int saved = errno;
     close(fd);
     errno = saved;
     return -1;
 }
 
-long long http_connect_share(long long left_ms, int addresses)
+static const struct addrinfo *next_of(const struct addrinfo *a, int family, int same)
 {
-    long long share = left_ms / addresses;
-    if (share < MIN_CONNECT_MS)
-        share = MIN_CONNECT_MS;
-    return share < left_ms ? share : left_ms;
+    while (a && (a->ai_family == family) != same)
+        a = a->ai_next;
+    return a;
 }
 
-static int count_addresses(const struct addrinfo *a)
+/* One address of each family in turn, first the family that worked last time. */
+static void race_order(Race *r, const struct addrinfo *list)
 {
-    int n = 0;
-    for (; a; a = a->ai_next)
-        n++;
-    return n;
+    int family = good_family ? good_family : list->ai_family;
+    const struct addrinfo *next[2] = {next_of(list, family, 1), next_of(list, family, 0)};
+    for (int other = 0; (next[0] || next[1]) && r->total < MAX_TRIES; other = !other) {
+        if (!next[other])
+            continue;
+        r->order[r->total++] = next[other];
+        next[other] = next_of(next[other]->ai_next, family, !other);
+    }
+}
+
+/* Starts an address if it is time for one, and returns how long to wait for an answer. */
+static int race_step(Race *r, long long now, long long deadline)
+{
+    if (r->started < r->total && (now >= r->next_at || !r->pending)) {
+        int fd = start_connect(r->order[r->started]);
+        if (fd >= 0)
+            r->pending++;
+        else
+            r->error = errno;
+        r->fds[r->started++] = (struct pollfd){.fd = fd, .events = POLLOUT};
+        r->next_at = now + NEXT_TRY_MS;
+    }
+    return (int)((r->started < r->total && r->next_at < deadline ? r->next_at : deadline) - now);
+}
+
+static int race_winner(Race *r)
+{
+    for (int i = 0; i < r->started; i++) {
+        int fd = r->fds[i].fd;
+        if (fd < 0 || !r->fds[i].revents)
+            continue;
+        int error = 0;
+        socklen_t size = sizeof error;
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) != 0)
+            error = errno;
+        r->fds[i].fd = -1;
+        r->pending--;
+        if (!error) {
+            good_family = r->order[i]->ai_family;
+            return fd;
+        }
+        r->error = error;
+        close(fd);
+    }
+    return -1;
+}
+
+static void race_close(const Race *r)
+{
+    for (int i = 0; i < r->started; i++)
+        if (r->fds[i].fd >= 0)
+            close(r->fds[i].fd);
+}
+
+int http_connect(const struct addrinfo *list, int timeout_ms)
+{
+    Race r = {.error = ETIMEDOUT};
+    race_order(&r, list);
+    int fd = -1;
+    long long now = now_ms(), deadline = now + timeout_ms;
+    for (; fd < 0 && now < deadline && (r.started < r.total || r.pending); now = now_ms()) {
+        int wait = race_step(&r, now, deadline);
+        if (r.pending && poll(r.fds, (nfds_t)r.started, wait) > 0)
+            fd = race_winner(&r);
+    }
+    race_close(&r);
+    if (fd < 0)
+        errno = r.pending ? ETIMEDOUT : r.error;
+    return fd;
 }
 
 static int tcp_connect(const Url *u, long long deadline)
@@ -273,12 +343,7 @@ static int tcp_connect(const Url *u, long long deadline)
     int rc = getaddrinfo(u->host, u->port, &hints, &list);
     if (rc != 0)
         return fail("no se pudo resolver el servidor", gai_strerror(rc));
-    int fd = -1;
-    int left = count_addresses(list);
-    for (struct addrinfo *a = list; a && fd < 0; a = a->ai_next, left--) {
-        long long now = now_ms();
-        fd = connect_one(a, now + http_connect_share(deadline - now, left));
-    }
+    int fd = http_connect(list, (int)(deadline - now_ms()));
     int saved = errno;
     freeaddrinfo(list);
     return fd >= 0 ? fd : fail("no se pudo conectar", strerror(saved));

@@ -1,12 +1,18 @@
 /* Unit tests. The HTTP cases need SERMO_BASE_URL pointing at tests/mock_server.py. */
+#include <arpa/inet.h>
 #include <ctype.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <locale.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -995,13 +1001,170 @@ static void test_hidden_characters(void)
     free(text);
 }
 
-static void test_connect_share(void)
+typedef struct {
+    struct sockaddr_storage addr;
+    socklen_t len;
+} Target;
+
+static int held[256]; /* sockets open until the end of the race tests */
+static int held_count;
+
+static int hold(int fd)
 {
-    CHECK(http_connect_share(20000, 1) == 20000);
-    CHECK(http_connect_share(20000, 4) == 5000);
-    CHECK(http_connect_share(6000, 10) == 2000);
-    CHECK(http_connect_share(500, 3) == 500);
-    CHECK(http_connect_share(-5, 2) <= 0);
+    if (fd >= 0 && held_count < (int)(sizeof held / sizeof held[0]))
+        held[held_count++] = fd;
+    return fd;
+}
+
+static long long clock_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* A socket on a free port of the loopback, whose address goes to t. */
+static int bound(int family, Target *t)
+{
+    struct sockaddr_in v4 = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    struct sockaddr_in6 v6 = {.sin6_family = AF_INET6, .sin6_addr = in6addr_loopback};
+    *t = (Target){.len = family == AF_INET ? sizeof v4 : sizeof v6};
+    memcpy(&t->addr, family == AF_INET ? (void *)&v4 : (void *)&v6, t->len);
+    int fd = socket(family, SOCK_STREAM, 0);
+    if (fd < 0 || bind(fd, (struct sockaddr *)&t->addr, t->len) != 0)
+        return -1;
+    return getsockname(fd, (struct sockaddr *)&t->addr, &t->len) == 0 ? fd : -1;
+}
+
+static int make_live(int family, Target *t)
+{
+    int fd = hold(bound(family, t));
+    return fd >= 0 && listen(fd, 8) == 0;
+}
+
+static int make_refused(Target *t)
+{
+    return close(bound(AF_INET, t)) == 0;
+}
+
+static int silent(const Target *t)
+{
+    struct pollfd p = {.fd = hold(socket(t->addr.ss_family, SOCK_STREAM, 0)), .events = POLLOUT};
+    fcntl(p.fd, F_SETFL, O_NONBLOCK);
+    return connect(p.fd, (const struct sockaddr *)&t->addr, t->len) != 0 && errno == EINPROGRESS &&
+           poll(&p, 1, 100) == 0;
+}
+
+/* An address nobody answers at. NetBSD and OpenBSD say nothing for a port that is taken but does not listen, and Linux
+ * for a listener whose queue is full. */
+static int make_dead(int family, Target *t)
+{
+    int server = hold(bound(family, t));
+    if (server < 0 || silent(t))
+        return server >= 0;
+    listen(server, 0);
+    for (int i = 0; i < 8; i++)
+        if (silent(t))
+            return 1;
+    return 0;
+}
+
+/* Connects to the targets in this order; *took is in milliseconds and *port the one reached, or 0. */
+static int race(const Target *const *to, int n, int timeout_ms, long long *took, int *port)
+{
+    struct addrinfo list[8] = {{0}};
+    for (int i = 0; i < n; i++) {
+        list[i].ai_family = to[i]->addr.ss_family;
+        list[i].ai_socktype = SOCK_STREAM;
+        list[i].ai_addr = (struct sockaddr *)&to[i]->addr;
+        list[i].ai_addrlen = to[i]->len;
+        list[i].ai_next = i + 1 < n ? &list[i + 1] : NULL;
+    }
+    long long start = clock_ms();
+    int fd = http_connect(list, timeout_ms);
+    int error = errno;
+    *took = clock_ms() - start;
+    struct sockaddr_in peer = {0}; /* the port of an IPv6 address is in the same place */
+    socklen_t len = sizeof peer;
+    if (fd >= 0)
+        getpeername(fd, (struct sockaddr *)&peer, &len);
+    *port = peer.sin_port;
+    if (fd >= 0)
+        close(fd);
+    return fd >= 0 ? 0 : error;
+}
+
+static int port_of(const Target *t)
+{
+    return ((const struct sockaddr_in *)&t->addr)->sin_port;
+}
+
+static void test_race_refused(void)
+{
+    Target live, refused;
+    CHECK(make_live(AF_INET, &live) && make_refused(&refused));
+    long long took;
+    int port;
+    CHECK(race((const Target *[]){&refused, &live}, 2, 5000, &took, &port) == 0);
+    CHECK(took < 200 && port == port_of(&live)); /* a refusal does not wait for the turn of the next one */
+    CHECK(race((const Target *[]){&refused}, 1, 5000, &took, &port) == ECONNREFUSED);
+    const Target *last[8] = {&refused, &refused, &refused, &refused, &refused, &refused, &refused, &live};
+    CHECK(race(last, 8, 5000, &took, &port) == 0 && port == port_of(&live));
+}
+
+static void test_race_silent(void)
+{
+    Target live, dead, refused;
+    CHECK(make_live(AF_INET, &live) && make_dead(AF_INET, &dead) && make_refused(&refused));
+    long long took;
+    int port;
+    CHECK(race((const Target *[]){&dead, &live}, 2, 5000, &took, &port) == 0);
+    CHECK(took < 1000 && port == port_of(&live));
+    CHECK(race((const Target *[]){&dead}, 1, 400, &took, &port) == ETIMEDOUT);
+    CHECK(took >= 350 && took < 1500);
+    CHECK(race((const Target *[]){&dead, &refused}, 2, 400, &took, &port) == ETIMEDOUT); /* one could still answer */
+}
+
+static void test_race_two_families(void)
+{
+    Target live4, live6, dead[2];
+    if (!make_live(AF_INET6, &live6)) {
+        puts("no IPv6 loopback: its connection test is skipped");
+        return;
+    }
+    CHECK(make_live(AF_INET, &live4) && make_dead(AF_INET6, &dead[0]) && make_dead(AF_INET6, &dead[1]));
+    long long took;
+    int port;
+    CHECK(race((const Target *[]){&live6}, 1, 5000, &took, &port) == 0 && port == port_of(&live6));
+    const Target *list[] = {&dead[0], &dead[1], &live4};
+    CHECK(race(list, 3, 5000, &took, &port) == 0 && port == port_of(&live4));
+    CHECK(took >= 200 && took < 450); /* IPv4 is the second try, not the third */
+    CHECK(race(list, 3, 5000, &took, &port) == 0 && port == port_of(&live4));
+    CHECK(took < 200); /* and then the first */
+}
+
+/* FreeBSD answers every connection to itself, if only to reset it, unless net.inet.tcp.blackhole is set. */
+static int always_answers(void)
+{
+#ifdef __FreeBSD__
+    Target t;
+    return !make_dead(AF_INET, &t);
+#else
+    return 0;
+#endif
+}
+
+static void test_connect_race(void)
+{
+    test_race_refused();
+    if (always_answers()) {
+        puts("no silent address on this system: those connection tests are skipped");
+    } else {
+        test_race_silent();
+        test_race_two_families();
+    }
+    while (held_count > 0)
+        close(held[--held_count]);
 }
 
 static void test_http_targets(void)
@@ -1169,7 +1332,7 @@ int main(void)
     test_attach_sizes();
     test_attach_parse();
     test_hidden_characters();
-    test_connect_share();
+    test_connect_race();
     test_config();
     CHECK(http_global_init() == 0);
     if (getenv("SERMO_BASE_URL")) {

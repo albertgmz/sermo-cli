@@ -516,9 +516,12 @@ class Terminal(unittest.TestCase):
                 self.fail(f"{texts} not in {self.output[since:][-2000:]!r}")
             self.read()
 
-    def press(self, keys, *texts):
-        while self.read():  # some systems hand over a screen in pieces: what is left of the last one is not the answer
+    def drain(self):
+        while self.read():  # some systems hand over a screen in pieces
             pass
+
+    def press(self, keys, *texts):
+        self.drain()  # what is left of the last screen is not the answer
         mark = len(self.output)
         os.write(self.master, keys)
         self.see(*texts, since=mark)
@@ -1284,6 +1287,7 @@ class Everyday(Terminal):
         return self.grid(mark, rows, cols)
 
     def status_line(self):
+        self.drain()
         return self.output[self.output.rindex(b"\x1b[24;1H"):].decode()
 
     def test_failed_send_and_polls_do_not_hide_the_draft_path(self):

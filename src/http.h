@@ -37,8 +37,9 @@ void http_global_free(void);
  * For a body sent to the sink, data is empty and len counts the bytes. */
 int http_request(const HttpRequest *req, HttpResponse *out);
 void http_response_free(HttpResponse *r);
-/* Milliseconds one address may take to connect, out of left_ms with this many addresses still untried. */
-long long http_connect_share(long long left_ms, int addresses);
+struct addrinfo;
+/* Connects to whichever address of the list answers first: a non-blocking socket, or -1 and errno. */
+int http_connect(const struct addrinfo *list, int timeout_ms);
 const char *http_last_error(void);
 
 #endif
